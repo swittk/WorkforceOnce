@@ -1,18 +1,20 @@
 import type { Interval, LocalDate } from './model.js';
+import { overlaps } from './intervals.js';
 import {
   addLocalDays,
-  expandCalculationContext,
+  expandWithCalendar,
+  createDayBoundaryResolver,
   localDateAt,
-  localDayInterval,
-  startOfLocalDate,
   startOfWeekDate,
   weekday,
 } from './time.js';
 
 /** One calculation owns these caches. No process-wide retention or stale policy data. */
 interface ZoneDates {
+  readonly resolver: ReturnType<typeof createDayBoundaryResolver>;
   readonly starts: Map<LocalDate, number>;
   readonly days: Map<LocalDate, Interval>;
+  readonly rosterMatches: Map<LocalDate, boolean>;
   readonly instants: Map<number, LocalDate>;
   readonly contexts: Map<string, Interval>;
 }
@@ -25,13 +27,26 @@ interface DateMetadata {
 export class AccountingDates {
   private readonly zones = new Map<string, ZoneDates>();
   private readonly dates = new Map<LocalDate, DateMetadata>();
+  private lastZone?: string;
+  private lastValues?: ZoneDates;
+  constructor(private readonly query: Interval) {}
 
   private zone(zone: string): ZoneDates {
+    if (this.lastZone === zone) return this.lastValues!;
     let values = this.zones.get(zone);
     if (!values) {
-      values = { starts: new Map(), days: new Map(), instants: new Map(), contexts: new Map() };
+      values = {
+        resolver: createDayBoundaryResolver(zone),
+        starts: new Map(),
+        days: new Map(),
+        rosterMatches: new Map(),
+        instants: new Map(),
+        contexts: new Map(),
+      };
       this.zones.set(zone, values);
     }
+    this.lastZone = zone;
+    this.lastValues = values;
     return values;
   }
   private metadata(date: LocalDate): DateMetadata {
@@ -43,11 +58,11 @@ export class AccountingDates {
     return value;
   }
   start(date: LocalDate, zone: string): number {
-    const values = this.zone(zone).starts;
-    let result = values.get(date);
+    const { starts, resolver } = this.zone(zone);
+    let result = starts.get(date);
     if (result === undefined) {
-      result = startOfLocalDate(date, zone);
-      values.set(date, result);
+      result = resolver.start(date);
+      starts.set(date, result);
     }
     return result;
   }
@@ -55,9 +70,21 @@ export class AccountingDates {
     const values = this.zone(zone);
     let result = values.days.get(date);
     if (!result) {
-      result = localDayInterval(date, zone);
+      result = values.resolver.day(date);
       values.days.set(date, result);
       values.starts.set(date, result.startMs);
+    }
+    return result;
+  }
+  /** The report period is fixed for this calculation, even when processing
+   * individual engagement summaries. Reuse its exact roster-day predicate.
+   */
+  rosterDayMatches(date: LocalDate, zone: string): boolean {
+    const values = this.zone(zone).rosterMatches;
+    let result = values.get(date);
+    if (result === undefined) {
+      result = overlaps(this.day(date, zone), this.query);
+      values.set(date, result);
     }
     return result;
   }
@@ -93,7 +120,12 @@ export class AccountingDates {
     const key = JSON.stringify([period.startMs, period.endMs, weekStartsOn, weekly]);
     let result = values.get(key);
     if (!result) {
-      result = expandCalculationContext({ period, timeZone: zone, weekStartsOn, weekly });
+      result = expandWithCalendar(
+        { period, timeZone: zone, weekStartsOn, weekly },
+        (instant, zone) => this.dateAt(instant, zone),
+        (date, zone) => this.day(date, zone),
+        (date, weekStartsOn) => this.weekStart(date, weekStartsOn),
+      );
       values.set(key, result);
     }
     return result;

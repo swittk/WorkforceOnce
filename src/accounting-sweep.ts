@@ -13,86 +13,239 @@ export interface TimeSlice extends Interval {
   readonly expected: readonly TimeSpan[];
   readonly exceptions: readonly TimeSpan[];
 }
-/** Internal synchronous view. Active sets are valid until the next advance.
- * Callers must not retain or mutate them. The snapshot iterator below is safe
- * for callers retaining earlier slices.
- */
-export interface ActiveTimeSlice extends Interval {
-  readonly work: ReadonlySet<TimeSpan>;
-  readonly standby: ReadonlySet<TimeSpan>;
-  readonly breaks: ReadonlySet<TimeSpan>;
-  readonly expected: ReadonlySet<TimeSpan>;
-  readonly exceptions: ReadonlySet<TimeSpan>;
+/** Each contribution kind has its own chronological stream. */
+export interface TimeStreams {
+  readonly work: TimeSpan[];
+  readonly standby: TimeSpan[];
+  readonly break: TimeSpan[];
+  readonly expected: TimeSpan[];
+  readonly exception: TimeSpan[];
+}
+export function createTimeStreams(): TimeStreams {
+  return { work: [], standby: [], break: [], expected: [], exception: [] };
 }
 
-/** Merge the sorted starts, ends and calendar cuts without allocating boundary
- * objects. End events precede start events at the same instant (half-open).
- * Stable sorting preserves input order for simultaneous starts.
+const EMPTY_SPANS: readonly TimeSpan[] = [];
+
+/** Singleton active evidence needs no collection allocation. */
+export class ActiveSpans implements Iterable<TimeSpan> {
+  first: TimeSpan | undefined;
+  private multiple: Set<TimeSpan> | undefined;
+  size = 0;
+
+  add(span: TimeSpan): void {
+    if (!this.first) {
+      this.first = span;
+      this.size = 1;
+      return;
+    }
+    if (this.multiple) {
+      this.multiple.add(span);
+      this.size = this.multiple.size;
+    } else if (this.first !== span) {
+      this.multiple = new Set([this.first, span]);
+      this.size = 2;
+    }
+  }
+  delete(span: TimeSpan): void {
+    const many = this.multiple;
+    if (many) {
+      many.delete(span);
+      this.size = many.size;
+      if (this.first === span) this.first = many.values().next().value;
+      if (this.size <= 1) this.multiple = undefined;
+    } else if (this.first === span) {
+      this.first = undefined;
+      this.size = 0;
+    }
+  }
+  /** Stable output copies the native Set directly, without a generator per source. */
+  snapshot(): readonly TimeSpan[] {
+    return this.multiple ? [...this.multiple] : this.first ? [this.first] : EMPTY_SPANS;
+  }
+  [Symbol.iterator](): IterableIterator<TimeSpan> {
+    return this.multiple ? this.multiple.values() : this.snapshot()[Symbol.iterator]();
+  }
+}
+
+/** Ordered, disjoint contributions only require one cursor. Overlapping
+ * contributions retain the same active-set semantics and a separate end cursor.
  */
+class SpanLane extends ActiveSpans {
+  private readonly starts: readonly TimeSpan[];
+  private readonly ends: readonly TimeSpan[];
+  private readonly disjoint: boolean;
+  private startIndex = 0;
+  private endIndex = 0;
+  nextMs: number;
+
+  constructor(spans: readonly TimeSpan[]) {
+    super();
+    let ordered = true,
+      endOrdered = true,
+      disjoint = true;
+    for (let i = 1; i < spans.length; i++) {
+      const previous = spans[i - 1]!,
+        current = spans[i]!;
+      if (previous.startMs > current.startMs) ordered = false;
+      if (previous.endMs > current.endMs) endOrdered = false;
+      if (previous.endMs > current.startMs) disjoint = false;
+    }
+    this.starts = ordered ? spans : [...spans].sort((a, b) => a.startMs - b.startMs);
+    if (!ordered) {
+      endOrdered = true;
+      disjoint = true;
+      for (let i = 1; i < this.starts.length; i++) {
+        const previous = this.starts[i - 1]!,
+          current = this.starts[i]!;
+        if (previous.endMs > current.endMs) endOrdered = false;
+        if (previous.endMs > current.startMs) disjoint = false;
+      }
+    }
+    this.disjoint = disjoint;
+    this.ends = endOrdered ? this.starts : [...this.starts].sort((a, b) => a.endMs - b.endMs);
+    this.nextMs = this.starts[0]?.startMs ?? Infinity;
+  }
+  advance(atMs: number): void {
+    const starts = this.starts;
+    let i = this.startIndex;
+    if (this.disjoint) {
+      if (this.first) {
+        this.first = undefined;
+        this.size = 0;
+        i++;
+      }
+      const next = starts[i];
+      if (next?.startMs === atMs) {
+        this.first = next;
+        this.size = 1;
+        this.nextMs = next.endMs;
+      } else this.nextMs = next?.startMs ?? Infinity;
+      this.startIndex = i;
+      return;
+    }
+    const ends = this.ends;
+    let j = this.endIndex;
+    while (j < ends.length && ends[j]!.endMs === atMs) this.delete(ends[j++]!);
+    while (i < starts.length && starts[i]!.startMs === atMs) this.add(starts[i++]!);
+    this.startIndex = i;
+    this.endIndex = j;
+    this.nextMs = Math.min(starts[i]?.startMs ?? Infinity, ends[j]?.endMs ?? Infinity);
+  }
+}
+
+/** Internal synchronous view. Do not retain or mutate it. */
+export interface ActiveTimeSlice extends Interval {
+  readonly work: ActiveSpans;
+  readonly standby: ActiveSpans;
+  readonly breaks: ActiveSpans;
+  readonly expected: ActiveSpans;
+  readonly exceptions: ActiveSpans;
+}
+
+/** One reusable synchronous cursor merges the ordered streams and calendar
+ * boundaries. No generator result or slice allocation in the accounting loop.
+ */
+export class TimeSweep implements ActiveTimeSlice {
+  readonly work: SpanLane;
+  readonly standby: SpanLane;
+  readonly breaks: SpanLane;
+  readonly expected: SpanLane;
+  readonly exceptions: SpanLane;
+  startMs = 0;
+  endMs = 0;
+  private cutIndex = 0;
+  private cut: number;
+  private nextMs: number;
+
+  constructor(
+    streams: TimeStreams,
+    private readonly cuts: readonly number[],
+  ) {
+    this.work = new SpanLane(streams.work);
+    this.standby = new SpanLane(streams.standby);
+    this.breaks = new SpanLane(streams.break);
+    this.expected = new SpanLane(streams.expected);
+    this.exceptions = new SpanLane(streams.exception);
+    this.cut = cuts[0] ?? Infinity;
+    this.nextMs = Math.min(
+      this.work.nextMs,
+      this.standby.nextMs,
+      this.breaks.nextMs,
+      this.expected.nextMs,
+      this.exceptions.nextMs,
+      this.cut,
+    );
+  }
+  advance(): boolean {
+    const { work, standby, breaks, expected, exceptions, cuts } = this;
+    let startMs = this.nextMs,
+      cut = this.cut,
+      k = this.cutIndex;
+    while (startMs !== Infinity) {
+      if (work.nextMs === startMs) work.advance(startMs);
+      if (standby.nextMs === startMs) standby.advance(startMs);
+      if (breaks.nextMs === startMs) breaks.advance(startMs);
+      if (expected.nextMs === startMs) expected.advance(startMs);
+      if (exceptions.nextMs === startMs) exceptions.advance(startMs);
+      if (cut === startMs)
+        do {
+          cut = cuts[++k] ?? Infinity;
+        } while (cut === startMs);
+      const nextSpan = Math.min(
+        work.nextMs,
+        standby.nextMs,
+        breaks.nextMs,
+        expected.nextMs,
+        exceptions.nextMs,
+      );
+      if (work.size || standby.size || breaks.size || expected.size || exceptions.size) {
+        const endMs = Math.min(nextSpan, cut);
+        if (endMs === Infinity) break;
+        this.startMs = startMs;
+        this.endMs = endMs;
+        this.nextMs = endMs;
+        this.cut = cut;
+        this.cutIndex = k;
+        return true;
+      }
+      // A cut in an empty gap cannot produce a slice. Advance the cut
+      // cursor directly to the next contribution's start.
+      if (nextSpan === Infinity) break;
+      while (cut < nextSpan) cut = cuts[++k] ?? Infinity;
+      startMs = nextSpan;
+    }
+    this.nextMs = Infinity;
+    return false;
+  }
+}
+
+/** Partition arbitrary contributions once, using the same ordered sweep. */
 export function* sweepActiveTime(
   spans: readonly TimeSpan[],
   sortedCuts: readonly number[],
 ): IterableIterator<ActiveTimeSlice> {
-  const starts = [...spans],
-    ends = [...spans];
-  starts.sort((a, b) => a.startMs - b.startMs);
-  ends.sort((a, b) => a.endMs - b.endMs);
-  const work = new Set<TimeSpan>(),
-    standby = new Set<TimeSpan>(),
-    breaks = new Set<TimeSpan>(),
-    expected = new Set<TimeSpan>(),
-    exceptions = new Set<TimeSpan>();
-  const sets = { work, standby, break: breaks, expected, exception: exceptions };
-  const slice = { startMs: 0, endMs: 0, work, standby, breaks, expected, exceptions };
-  let i = 0,
-    j = 0,
-    k = 0;
-  let startMs = Math.min(
-    starts[0]?.startMs ?? Infinity,
-    ends[0]?.endMs ?? Infinity,
-    sortedCuts[0] ?? Infinity,
-  );
-  while (startMs !== Infinity) {
-    while (j < ends.length && ends[j]!.endMs === startMs) {
-      const span = ends[j++]!;
-      sets[span.kind].delete(span);
-    }
-    while (i < starts.length && starts[i]!.startMs === startMs) {
-      const span = starts[i++]!;
-      sets[span.kind].add(span);
-    }
-    while (k < sortedCuts.length && sortedCuts[k] === startMs) k++;
-    const endMs = Math.min(
-      starts[i]?.startMs ?? Infinity,
-      ends[j]?.endMs ?? Infinity,
-      sortedCuts[k] ?? Infinity,
-    );
-    if (endMs === Infinity) break;
-    if (work.size || standby.size || breaks.size || expected.size || exceptions.size) {
-      slice.startMs = startMs;
-      slice.endMs = endMs;
-      yield slice;
-    }
-    startMs = endMs;
-  }
+  const streams = createTimeStreams();
+  for (const span of spans) streams[span.kind].push(span);
+  const sweep = new TimeSweep(streams, sortedCuts);
+  while (sweep.advance()) yield sweep;
 }
 
-/** Stable snapshots for callers that retain previously yielded provenance. */
+/** Stable snapshots for callers retaining earlier provenance. */
 export function* sweepTime(
   spans: readonly TimeSpan[],
   cuts: readonly number[],
 ): IterableIterator<TimeSlice> {
   const sortedCuts = [...cuts].sort((a, b) => a - b);
-  const empty: readonly TimeSpan[] = [];
   for (const slice of sweepActiveTime(spans, sortedCuts)) {
     yield {
       startMs: slice.startMs,
       endMs: slice.endMs,
-      work: slice.work.size ? [...slice.work] : empty,
-      standby: slice.standby.size ? [...slice.standby] : empty,
-      breaks: slice.breaks.size ? [...slice.breaks] : empty,
-      expected: slice.expected.size ? [...slice.expected] : empty,
-      exceptions: slice.exceptions.size ? [...slice.exceptions] : empty,
+      work: slice.work.snapshot(),
+      standby: slice.standby.snapshot(),
+      breaks: slice.breaks.snapshot(),
+      expected: slice.expected.snapshot(),
+      exceptions: slice.exceptions.snapshot(),
     };
   }
 }

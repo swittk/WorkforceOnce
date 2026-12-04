@@ -21,12 +21,17 @@ export interface CalendarSegment extends Interval {
   readonly dayKind: DayKind | null;
   readonly codes: readonly string[];
   readonly problems: readonly string[];
-  readonly dayKey: string;
-  readonly weekKey?: string;
+  /** Ordinals are local to this calendar template, including distinct zones. */
+  readonly dayIndex: number;
+  readonly weekIndex: number;
+  readonly dailyLimitMs: number;
+  readonly weeklyLimitMs: number;
 }
 export interface PreparedCalendar {
   readonly segments: readonly CalendarSegment[];
   readonly cuts: readonly number[];
+  readonly dayCount: number;
+  readonly weekCount: number;
 }
 interface DayFragment extends Interval {
   readonly arrangement: WorkArrangement;
@@ -68,7 +73,7 @@ export class CalendarIndex {
   /** A template has identical physical boundaries and policy metadata, but
    * arrangement indices resolve against the current engagement, not a cached owner. */
   build(group: FactGroup, context: Interval): PreparedCalendar {
-    const fallbackZone = commonWorkZone(group);
+    const fallbackZone = group.commonZone ?? 'UTC';
     if (group.arrangements.length > 1) return buildCalendar(group, context, this, fallbackZone);
     const arrangement = group.arrangements[0];
     const relevant = arrangement && overlap(arrangementRange(arrangement, this.dates), context);
@@ -173,18 +178,6 @@ export class CalendarIndex {
   }
 }
 
-function commonWorkZone(group: FactGroup): string {
-  let zone: string | undefined;
-  for (const rows of [group.arrangements, group.assignments, group.records]) {
-    for (const row of rows) {
-      if (row.timeZone === undefined) continue;
-      if (zone !== undefined && zone !== row.timeZone) return 'UTC';
-      zone = row.timeZone;
-    }
-  }
-  return zone ?? 'UTC';
-}
-
 function buildCalendar(
   group: FactGroup,
   context: Interval,
@@ -247,6 +240,16 @@ function buildCalendar(
   events.sort((a, b) => a.time - b.time || Number(a.add) - Number(b.add));
   const active = new Set<DayFragment>();
   const segments: CalendarSegment[] = [];
+  const dayIndices = new Map<string, number>();
+  const weekIndices = new Map<string, number>();
+  function ordinal(indices: Map<string, number>, key: string): number {
+    let value = indices.get(key);
+    if (value === undefined) {
+      value = indices.size;
+      indices.set(key, value);
+    }
+    return value;
+  }
   let i = 0;
   while (i < events.length) {
     const startMs = events[i]!.time;
@@ -305,20 +308,30 @@ function buildCalendar(
       dayKind,
       codes: [...new Set(codes)],
       problems,
-      dayKey: JSON.stringify([arrangement?.timeZone ?? 'UTC', localDate]),
-      ...(arrangement && policy
-        ? {
-            weekKey: JSON.stringify([
-              arrangement.timeZone,
-              index.dates.weekStart(localDate, policy.weekStartsOn),
-            ]),
-          }
-        : {}),
+      dayIndex: ordinal(dayIndices, JSON.stringify([arrangement?.timeZone ?? 'UTC', localDate])),
+      weekIndex:
+        arrangement && policy
+          ? ordinal(
+              weekIndices,
+              JSON.stringify([
+                arrangement.timeZone,
+                index.dates.weekStart(localDate, policy.weekStartsOn),
+              ]),
+            )
+          : -1,
+      dailyLimitMs:
+        policy?.dailyThresholdMinutes === undefined
+          ? Infinity
+          : policy.dailyThresholdMinutes * 60_000,
+      weeklyLimitMs:
+        policy?.weeklyThresholdMinutes === undefined
+          ? Infinity
+          : policy.weeklyThresholdMinutes * 60_000,
     };
     segments.push(segment);
   }
   // Segments are contiguous and ordered; each boundary is needed only once.
   const cuts: number[] = [context.startMs];
   for (const segment of segments) cuts.push(segment.endMs);
-  return { segments, cuts };
+  return { segments, cuts, dayCount: dayIndices.size, weekCount: weekIndices.size };
 }

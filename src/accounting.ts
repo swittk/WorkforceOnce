@@ -23,8 +23,8 @@ import { CalendarIndex } from './accounting-calendar.js';
 import type { CalendarSegment } from './accounting-calendar.js';
 import { prepareGroup } from './accounting-segments.js';
 import type { PreparedGroup } from './accounting-segments.js';
-import { intersectSortedIntervals, overlap, sweepActiveTime } from './accounting-sweep.js';
-import type { TimeSpan } from './accounting-sweep.js';
+import { intersectSortedIntervals, overlap, TimeSweep } from './accounting-sweep.js';
+import type { TimeSpan, ActiveSpans } from './accounting-sweep.js';
 import { personSummaryFromEngagement, summarizePerson } from './person-accounting.js';
 import {
   addQuantity,
@@ -134,19 +134,18 @@ function calculateGroup(
   const summary = emptySummary(group);
   const prepared = prepareGroup(group, context, calendars.dates, query, summary, includeIssues);
   if (physicalSpans) {
-    for (const span of prepared.spans) {
-      if (
-        (span.kind === 'expected' || span.kind === 'work' || span.kind === 'standby') &&
-        overlaps(span, query)
-      )
-        physicalSpans.push(span);
-    }
+    for (const spans of [
+      prepared.streams.expected,
+      prepared.streams.work,
+      prepared.streams.standby,
+    ])
+      for (const span of spans) if (overlaps(span, query)) physicalSpans.push(span);
   }
   const calendar = calendars.build(group, context);
   const entries: WorkEntry[] = [];
   const issues: WorkIssue[] = includeIssues ? [...prepared.issues, ...group.policyIssues] : [];
-  const days = new Map<string, number>();
-  const weeks = new Map<string, number>();
+  const days = new Float64Array(calendar.dayCount);
+  const weeks = new Float64Array(calendar.weekCount);
   let expectedWeeklyMinutes: number | undefined;
   let consistentWeeklyExpectation = true;
   for (const value of group.arrangements) {
@@ -183,7 +182,7 @@ function calculateGroup(
     startMs: number,
     endMs: number,
     metadata: CalendarSegment,
-    spans: ReadonlySet<TimeSpan>,
+    spans: ActiveSpans,
     kind: WorkEntry['kind'],
     timeClass: WorkEntry['timeClass'],
     paid: boolean,
@@ -218,10 +217,13 @@ function calculateGroup(
       );
   };
   let calendarCursor = 0;
-  for (const slice of sweepActiveTime(prepared.spans, calendar.cuts)) {
+  const slice = new TimeSweep(prepared.streams, calendar.cuts);
+  while (slice.advance()) {
     while (calendar.segments[calendarCursor]!.endMs <= slice.startMs) calendarCursor++;
     const metadata = calendar.segments[calendarCursor]!;
-    const clipped = overlap(slice, query);
+    const clippedStart = Math.max(slice.startMs, query.startMs);
+    const clippedEnd = Math.min(slice.endMs, query.endMs);
+    const duration = Math.max(0, clippedEnd - clippedStart);
     if (includeIssues && metadata.problems.length) {
       const ids = new Set<string>();
       for (const spans of [
@@ -252,8 +254,7 @@ function calculateGroup(
         });
       }
     }
-    if (clipped) {
-      const duration = clipped.endMs - clipped.startMs;
+    if (duration > 0) {
       if (slice.expected.size) summary.plannedMs += duration;
       if (slice.work.size && !slice.expected.size) summary.outsidePlanMs += duration;
       if (slice.expected.size && !slice.work.size && !slice.exceptions.size)
@@ -269,83 +270,91 @@ function calculateGroup(
     }
 
     if (slice.work.size) {
-      // All work-class splits of this slice have identical attribution.
-      const attribution =
-        includeEntries && clipped ? entryAttribution(metadata, slice.work) : undefined;
-      if (clipped) {
-        const duration = clipped.endMs - clipped.startMs;
-        if (attribution) addDimensions(summary, attribution, duration);
-        else addWorkAttribution(summary, metadata, slice.work, duration);
-      }
-      const dayKey = metadata.dayKey;
-      const before = days.get(dayKey) ?? 0;
-      const threshold = metadata.policy?.dailyThresholdMinutes;
+      // Counters use template-local ordinals, not string-keyed maps per slice.
+      const before = days[metadata.dayIndex]!;
       const ordinaryMs = Math.min(
         slice.endMs - slice.startMs,
-        threshold === undefined ? Infinity : Math.max(0, threshold * MINUTE_MS - before),
+        Math.max(0, metadata.dailyLimitMs - before),
       );
       const ordinaryEnd = slice.startMs + ordinaryMs;
-      if (ordinaryMs > 0) {
-        const weekBefore = metadata.weekKey ? (weeks.get(metadata.weekKey) ?? 0) : 0;
-        const weeklyThreshold = metadata.policy?.weeklyThresholdMinutes;
-        const regularMs = Math.min(
-          ordinaryMs,
-          weeklyThreshold === undefined
-            ? Infinity
-            : Math.max(0, weeklyThreshold * MINUTE_MS - weekBefore),
-        );
-        if (regularMs > 0)
-          emit(
-            slice.startMs,
-            slice.startMs + regularMs,
-            metadata,
-            slice.work,
-            'work',
-            metadata.policy ? 'regular' : 'unclassified',
-            true,
-            true,
-            attribution,
-          );
-        if (regularMs < ordinaryMs)
-          emit(
-            slice.startMs + regularMs,
-            ordinaryEnd,
-            metadata,
-            slice.work,
-            'work',
-            'weekly-overtime',
-            true,
-            true,
-            attribution,
-          );
-        if (metadata.weekKey) weeks.set(metadata.weekKey, weekBefore + ordinaryMs);
+      const weekIndex = metadata.weekIndex;
+      const weekBefore = weekIndex >= 0 ? weeks[weekIndex]! : 0;
+      const regularMs = Math.min(ordinaryMs, Math.max(0, metadata.weeklyLimitMs - weekBefore));
+      const regularEnd = slice.startMs + regularMs;
+      days[metadata.dayIndex] = before + slice.endMs - slice.startMs;
+      if (weekIndex >= 0) weeks[weekIndex] = weekBefore + ordinaryMs;
+
+      // Quantity and detailed modes share the exact same partition.
+      if (duration > 0) {
+        const regular = Math.max(0, Math.min(regularEnd, clippedEnd) - clippedStart);
+        const ordinary = Math.max(0, Math.min(ordinaryEnd, clippedEnd) - clippedStart);
+        summary.workedMs += duration;
+        summary.creditedMs += duration;
+        if (metadata.policy) summary.regularMs += regular;
+        else summary.unclassifiedMs += regular;
+        summary.weeklyOvertimeMs += ordinary - regular;
+        summary.dailyOvertimeMs += duration - ordinary;
+        if (metadata.dayKind !== null) summary.byDayKind[metadata.dayKind] += duration;
+        if (includeEntries) {
+          const attribution = entryAttribution(metadata, slice.work);
+          addDimensions(summary, attribution, duration);
+          const ordinaryClippedEnd = Math.min(ordinaryEnd, clippedEnd);
+          const regularClippedEnd = Math.min(regularEnd, clippedEnd);
+          if (regular > 0)
+            entries.push(
+              makeEntry(
+                group,
+                { startMs: clippedStart, endMs: regularClippedEnd },
+                metadata,
+                attribution,
+                'work',
+                metadata.policy ? 'regular' : 'unclassified',
+                true,
+                true,
+              ),
+            );
+          if (ordinary > regular)
+            entries.push(
+              makeEntry(
+                group,
+                { startMs: Math.max(clippedStart, regularEnd), endMs: ordinaryClippedEnd },
+                metadata,
+                attribution,
+                'work',
+                'weekly-overtime',
+                true,
+                true,
+              ),
+            );
+          if (duration > ordinary)
+            entries.push(
+              makeEntry(
+                group,
+                { startMs: Math.max(clippedStart, ordinaryEnd), endMs: clippedEnd },
+                metadata,
+                attribution,
+                'work',
+                'daily-overtime',
+                true,
+                true,
+              ),
+            );
+        } else addWorkAttribution(summary, metadata, slice.work, duration);
       }
-      if (ordinaryEnd < slice.endMs)
-        emit(
-          ordinaryEnd,
-          slice.endMs,
-          metadata,
-          slice.work,
-          'work',
-          'daily-overtime',
-          true,
-          true,
-          attribution,
-        );
-      days.set(dayKey, before + slice.endMs - slice.startMs);
     }
 
     if (slice.standby.size)
       emit(slice.startMs, slice.endMs, metadata, slice.standby, 'standby', null, false, false);
     // Simultaneous active evidence takes precedence over break evidence.
     if (slice.breaks.size && !slice.work.size) {
-      let paid = false;
-      let unpaid = false;
-      for (const span of slice.breaks) {
-        if (span.paid) paid = true;
-        else unpaid = true;
-        if (paid && unpaid) break;
-      }
+      let paid = Boolean(slice.breaks.first!.paid);
+      let unpaid = !paid;
+      if (slice.breaks.size > 1)
+        for (const span of slice.breaks) {
+          if (span.paid) paid = true;
+          else unpaid = true;
+          if (paid && unpaid) break;
+        }
       const conflict = paid && unpaid;
       if (includeIssues && conflict)
         issue(
@@ -366,19 +375,20 @@ function calculateGroup(
       );
     }
     if (slice.exceptions.size) {
-      const exception = slice.exceptions.values().next().value!.source as WorkException;
+      const exception = slice.exceptions.first!.source as WorkException;
       let conflictingTreatment = false;
-      for (const span of slice.exceptions) {
-        const value = span.source as WorkException;
-        if (
-          value.type !== exception.type ||
-          value.code !== exception.code ||
-          value.paid !== exception.paid
-        ) {
-          conflictingTreatment = true;
-          break;
+      if (slice.exceptions.size > 1)
+        for (const span of slice.exceptions) {
+          const value = span.source as WorkException;
+          if (
+            value.type !== exception.type ||
+            value.code !== exception.code ||
+            value.paid !== exception.paid
+          ) {
+            conflictingTreatment = true;
+            break;
+          }
         }
-      }
       if (includeIssues && conflictingTreatment)
         issue(
           'overlapping-exceptions',

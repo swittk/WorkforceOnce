@@ -175,25 +175,30 @@ export function resolveLocalDateTime(input: {
 }
 
 /** Internal wall-clock resolution also handles adjacent dates used by boundary lookups. */
-function resolveWallTime(wall: number, timeZone: string, choice: TimeDisambiguation): number {
+function resolveWallTime(
+  wall: number,
+  timeZone: string,
+  choice: TimeDisambiguation,
+  readLocalEpoch = localEpoch,
+): number {
   if (timeZone === 'UTC') return wall;
   const offsets = new Set<number>();
   // Examine both sides of the local date; this also handles whole-day offset changes.
   for (const delta of [-2 * DAY_MS, -DAY_MS, 0, DAY_MS, 2 * DAY_MS]) {
     const probe = wall + delta;
-    offsets.add(localEpoch(probe, timeZone) - probe);
+    offsets.add(readLocalEpoch(probe, timeZone) - probe);
   }
   // A candidate can expose another offset near a transition. Close over those offsets.
   for (const offset of offsets) {
     const candidate = wall - offset;
-    offsets.add(localEpoch(candidate, timeZone) - candidate);
+    offsets.add(readLocalEpoch(candidate, timeZone) - candidate);
   }
   const exact: number[] = [];
   let earlier: { instant: number; distance: number } | undefined;
   let later: { instant: number; distance: number } | undefined;
   for (const offset of offsets) {
     const instant = wall - offset;
-    const distance = localEpoch(instant, timeZone) - wall;
+    const distance = readLocalEpoch(instant, timeZone) - wall;
     if (distance === 0) exact.push(instant);
     else if (distance < 0 && (!earlier || distance > earlier.distance))
       earlier = { instant, distance };
@@ -218,18 +223,18 @@ export function startOfLocalDate(date: LocalDate, timeZone: string): number {
   return startOfWallDate(dateEpoch(date), timeZone);
 }
 
-function startOfWallDate(wall: number, timeZone: string): number {
+function startOfWallDate(wall: number, timeZone: string, readLocalEpoch = localEpoch): number {
   if (timeZone === 'UTC') return wall;
-  const earlier = resolveWallTime(wall, timeZone, 'earlier');
-  if (localEpoch(earlier, timeZone) === wall) return earlier;
-  const later = resolveWallTime(wall, timeZone, 'later');
+  const earlier = resolveWallTime(wall, timeZone, 'earlier', readLocalEpoch);
+  if (readLocalEpoch(earlier, timeZone) === wall) return earlier;
+  const later = resolveWallTime(wall, timeZone, 'later', readLocalEpoch);
   // Midnight may be inside a gap, including when a gap straddles midnight
   // or skips an entire date. Find the actual first instant at or after it.
   let low = earlier;
   let high = later;
   while (high - low > 1) {
     const middle = low + Math.floor((high - low) / 2);
-    if (localEpoch(middle, timeZone) < wall) low = middle;
+    if (readLocalEpoch(middle, timeZone) < wall) low = middle;
     else high = middle;
   }
   return high;
@@ -244,24 +249,65 @@ export function localDayInterval(date: LocalDate, timeZone: string): Interval {
   };
 }
 
+/** Exact per-zone, per-calculation midnight resolver. Adjacent days share
+ * the same boundary and offset probes. No fixed-offset or DST assumption.
+ */
+export function createDayBoundaryResolver(timeZone: string) {
+  const starts = new Map<number, number>();
+  const epochs = new Map<number, number>();
+  const readLocalEpoch = (instant: number): number => {
+    let value = epochs.get(instant);
+    if (value === undefined) {
+      value = localEpoch(instant, timeZone);
+      epochs.set(instant, value);
+    }
+    return value;
+  };
+  const start = (wall: number): number => {
+    let value = starts.get(wall);
+    if (value === undefined) {
+      value = startOfWallDate(wall, timeZone, readLocalEpoch);
+      starts.set(wall, value);
+    }
+    return value;
+  };
+  return {
+    start(date: LocalDate): number {
+      return start(dateEpoch(date));
+    },
+    day(date: LocalDate): Interval {
+      const wall = dateEpoch(date);
+      return { startMs: start(wall), endMs: start(wall + DAY_MS) };
+    },
+  };
+}
+
 /** Expand before calculating; clip the classified results only afterwards. */
-export function expandCalculationContext(input: {
+interface ContextExpansion {
   readonly period: Interval;
   readonly timeZone: string;
   readonly weekStartsOn: number;
   readonly weekly: boolean;
-}): Interval {
+}
+export function expandCalculationContext(input: ContextExpansion): Interval {
+  return expandWithCalendar(input, localDateAt, localDayInterval, startOfWeekDate);
+}
+
+/** Internal shared expansion rule with exact cached or uncached boundaries. */
+export function expandWithCalendar(
+  input: ContextExpansion,
+  dateAt: (instant: number, zone: string) => LocalDate,
+  day: (date: LocalDate, zone: string) => Interval,
+  weekStart: (date: LocalDate, weekStartsOn: number) => LocalDate,
+): Interval {
   assertInterval(input.period);
-  let first = localDateAt(input.period.startMs, input.timeZone);
-  let last = localDateAt(input.period.endMs - 1, input.timeZone);
+  let first = dateAt(input.period.startMs, input.timeZone);
+  let last = dateAt(input.period.endMs - 1, input.timeZone);
   if (input.weekly) {
-    first = startOfWeekDate(first, input.weekStartsOn);
-    last = addLocalDays(startOfWeekDate(last, input.weekStartsOn), 6);
+    first = weekStart(first, input.weekStartsOn);
+    last = addLocalDays(weekStart(last, input.weekStartsOn), 6);
   }
-  return {
-    startMs: localDayInterval(first, input.timeZone).startMs,
-    endMs: localDayInterval(last, input.timeZone).endMs,
-  };
+  return { startMs: day(first, input.timeZone).startMs, endMs: day(last, input.timeZone).endMs };
 }
 
 /** Physical offset-change boundaries, needed when a clock crosses a labeling window. */

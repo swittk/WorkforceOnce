@@ -1,5 +1,5 @@
 import type { PersonWorkSummary, WorkSummary, WorkIssue, Interval } from './model.js';
-import { overlap, sweepActiveTime, type TimeSpan } from './accounting-sweep.js';
+import { overlap, sweepActiveTime, type TimeSpan, type ActiveSpans } from './accounting-sweep.js';
 import { sourceIds } from './accounting-output.js';
 
 /** Common single-engagement path: the existing quantities already are physical unions. */
@@ -15,9 +15,9 @@ export function personSummaryFromEngagement(summary: WorkSummary): PersonWorkSum
   };
 }
 
-function spansMultipleEngagements(spans: ReadonlySet<TimeSpan>): boolean {
+function spansMultipleEngagements(spans: ActiveSpans): boolean {
   if (spans.size < 2) return false;
-  const first = spans.values().next().value!.source.engagementId;
+  const first = spans.first!.source.engagementId;
   for (const span of spans) if (span.source.engagementId !== first) return true;
   return false;
 }

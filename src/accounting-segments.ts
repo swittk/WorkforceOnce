@@ -1,15 +1,15 @@
 import type { BreakInterval, Interval, WorkIssue } from './model.js';
 import { WorkforceError } from './errors.js';
-import { assertInterval, overlaps, subtractIntervals, unionIntervals } from './intervals.js';
+import { assertInterval, unionIntervals } from './intervals.js';
 import { exceptionRange, recordAttributedTo } from './accounting-context.js';
 import type { FactGroup } from './accounting-context.js';
 import type { AccountingDates } from './accounting-dates.js';
-import { intersectSortedIntervals, overlap } from './accounting-sweep.js';
-import type { TimeSpan } from './accounting-sweep.js';
+import { createTimeStreams, intersectSortedIntervals, overlap } from './accounting-sweep.js';
+import type { TimeSpan, TimeStreams } from './accounting-sweep.js';
 import type { MutableSummary } from './accounting-output.js';
 
 export interface PreparedGroup {
-  readonly spans: readonly TimeSpan[];
+  readonly streams: TimeStreams;
   readonly issues: readonly WorkIssue[];
   readonly actual: readonly Interval[];
   readonly exceptionCoverage: readonly Interval[];
@@ -19,7 +19,13 @@ export interface PreparedGroup {
   >;
 }
 
-function checkBreaks(breaks: readonly BreakInterval[], owner: Interval): void {
+/** Validate once and sort only when the source breaks are out of order. */
+function orderedBreaks(
+  breaks: readonly BreakInterval[],
+  owner: Interval,
+): readonly BreakInterval[] {
+  let previous = -Infinity,
+    ordered = true;
   for (const pause of breaks) {
     assertInterval(pause);
     if (pause.startMs < owner.startMs || pause.endMs > owner.endMs) {
@@ -28,28 +34,70 @@ function checkBreaks(breaks: readonly BreakInterval[], owner: Interval): void {
         'Break intervals must be contained within their work interval.',
       );
     }
+    if (pause.startMs < previous) ordered = false;
+    previous = pause.startMs;
   }
+  return ordered ? breaks : [...breaks].sort((a, b) => a.startMs - b.startMs);
 }
 
-/** Count distinct authored duties and activity attribution in the preparation pass. */
+/** Emit gaps between breaks directly into the contribution stream. The cursor
+ * merges overlapping exclusions without constructing a second interval array.
+ */
+function appendActivePieces(
+  owner: Interval,
+  breaks: readonly BreakInterval[],
+  kind: 'expected' | 'work' | 'standby',
+  source: TimeSpan['source'],
+  context: Interval,
+  output: TimeSpan[],
+  original?: Interval[],
+  clipped?: Interval[],
+): number {
+  let cursor = owner.startMs;
+  let originalStart = Infinity;
+  for (let i = 0; i <= breaks.length; i++) {
+    const pause = breaks[i];
+    const end = pause?.startMs ?? owner.endMs;
+    if (cursor < end) {
+      if (originalStart === Infinity) originalStart = cursor;
+      if (original) original.push({ startMs: cursor, endMs: end });
+      const startMs = Math.max(cursor, context.startMs),
+        endMs = Math.min(end, context.endMs);
+      if (startMs < endMs) {
+        const span: TimeSpan = { startMs, endMs, kind, source };
+        output.push(span);
+        clipped?.push(span);
+      }
+    }
+    if (pause) cursor = Math.max(cursor, pause.endMs);
+  }
+  return originalStart;
+}
+
+/** Identity and activity sets are separate by namespace. The common
+ * unlabelled duty needs only one Set insertion, without compound keys.
+ */
 class DutyCounts {
-  private readonly seen = new Set<string>();
-  private readonly byActivity = new Map<string, Set<string>>();
+  private readonly identities: (Set<string> | undefined)[] = [];
+  private readonly activities: (Map<string, Set<string>> | undefined)[] = [];
   constructor(private readonly totals: Record<string, number>) {}
-  add(key: string, activityId: string | undefined): void {
-    this.seen.add(key);
+  add(kind: number, id: string, activityId: string | undefined): void {
+    (this.identities[kind] ??= new Set()).add(id);
     if (activityId === undefined) return;
-    let duties = this.byActivity.get(activityId);
+    const byActivity = (this.activities[kind] ??= new Map());
+    let duties = byActivity.get(activityId);
     if (!duties) {
       duties = new Set();
-      this.byActivity.set(activityId, duties);
+      byActivity.set(activityId, duties);
     }
-    if (duties.has(key)) return;
-    duties.add(key);
-    this.totals[activityId] = (this.totals[activityId] ?? 0) + 1;
+    const before = duties.size;
+    duties.add(id);
+    if (duties.size !== before) this.totals[activityId] = (this.totals[activityId] ?? 0) + 1;
   }
   get count(): number {
-    return this.seen.size;
+    let count = 0;
+    for (const ids of this.identities) if (ids) count += ids.size;
+    return count;
   }
 }
 /** Convert facts into interval contributions once, retaining each contributing source. */
@@ -61,7 +109,7 @@ export function prepareGroup(
   summary: MutableSummary,
   includeIssues: boolean,
 ): PreparedGroup {
-  const spans: TimeSpan[] = [];
+  const streams = createTimeStreams();
   const issues: WorkIssue[] = [];
   const expectedByAssignment = new Map<
     string,
@@ -79,7 +127,6 @@ export function prepareGroup(
   const reconciled = includeIssues ? new Set<string>() : undefined;
   const plannedDuties = new DutyCounts(summary.plannedDutiesByActivity);
   const workedDuties = new DutyCounts(summary.workedDutiesByActivity);
-  const day = (date: string, zone: string) => dates.day(date, zone);
   const issue = (
     code: string,
     message: string,
@@ -99,31 +146,29 @@ export function prepareGroup(
   };
 
   for (const assignment of group.assignments) {
-    if (overlaps(dates.day(assignment.rosterDate, assignment.timeZone), query)) {
+    if (dates.rosterDayMatches(assignment.rosterDate, assignment.timeZone)) {
       summary.assignmentCount++;
       plannedDuties.add(
-        assignment.dutyId === undefined ? 'a' + assignment.id : 'd' + assignment.dutyId,
+        assignment.dutyId === undefined ? 0 : 1,
+        assignment.dutyId ?? assignment.id,
         assignment.activityId,
       );
     }
     assertInterval(assignment);
-    checkBreaks(assignment.breaks, assignment);
+    const breaks = orderedBreaks(assignment.breaks, assignment);
     if (assignment.kind !== 'active') continue;
-    const full = assignment.breaks.length
-      ? subtractIntervals([assignment], assignment.breaks)
-      : [assignment];
     const pieces: Interval[] | undefined = includeIssues ? [] : undefined;
-    for (const piece of full) {
-      if (fullExpected) fullExpected.push(piece);
-      const startMs = Math.max(piece.startMs, context.startMs),
-        endMs = Math.min(piece.endMs, context.endMs);
-      if (startMs >= endMs) continue;
-      const span: TimeSpan = { startMs, endMs, kind: 'expected', source: assignment };
-      spans.push(span);
-      pieces?.push(span);
-    }
-    if (pieces?.length)
-      expectedByAssignment.set(assignment.id, { pieces, originalStartMs: full[0]!.startMs });
+    const originalStartMs = appendActivePieces(
+      assignment,
+      breaks,
+      'expected',
+      assignment,
+      context,
+      streams.expected,
+      fullExpected,
+      pieces,
+    );
+    if (pieces?.length) expectedByAssignment.set(assignment.id, { pieces, originalStartMs });
   }
 
   summary.plannedDutyCount = plannedDuties.count;
@@ -136,17 +181,14 @@ export function prepareGroup(
       record.kind === 'active' &&
       record.endMs !== null &&
       !record.pendingBreak &&
-      recordAttributedTo(record, query, day)
+      recordAttributedTo(record, query, dates)
     ) {
       let worked = record.endMs - record.startMs;
       for (const pause of record.breaks) worked -= pause.endMs - pause.startMs;
       if (worked > 0)
         workedDuties.add(
-          record.dutyId !== undefined
-            ? 'd' + record.dutyId
-            : record.assignmentId !== undefined
-              ? 'a' + record.assignmentId
-              : 'r' + record.id,
+          record.dutyId !== undefined ? 1 : record.assignmentId !== undefined ? 0 : 2,
+          record.dutyId ?? record.assignmentId ?? record.id,
           record.activityId,
         );
     }
@@ -180,20 +222,23 @@ export function prepareGroup(
     }
     const physical = { startMs: record.startMs, endMs: record.endMs };
     assertInterval(physical);
-    checkBreaks(record.breaks, physical);
-    const pieces = record.breaks.length ? subtractIntervals([physical], record.breaks) : [physical];
+    const breaks = orderedBreaks(record.breaks, physical);
     const kind = record.kind === 'active' ? 'work' : 'standby';
-    for (const piece of pieces) {
-      const startMs = Math.max(piece.startMs, context.startMs),
-        endMs = Math.min(piece.endMs, context.endMs);
-      if (startMs >= endMs) continue;
-      const span: TimeSpan = { startMs, endMs, kind, source: record };
-      spans.push(span);
-      if (includeIssues && kind === 'work') actual.push(span);
-    }
+    appendActivePieces(
+      physical,
+      breaks,
+      kind,
+      record,
+      context,
+      streams[kind],
+      undefined,
+      includeIssues && kind === 'work' ? actual : undefined,
+    );
     for (const pause of record.breaks) {
-      const piece = overlap(pause, context);
-      if (piece) spans.push({ ...piece, kind: 'break', source: record, paid: pause.paid });
+      const startMs = Math.max(pause.startMs, context.startMs),
+        endMs = Math.min(pause.endMs, context.endMs);
+      if (startMs < endMs)
+        streams.break.push({ startMs, endMs, kind: 'break', source: record, paid: pause.paid });
     }
   }
 
@@ -217,7 +262,12 @@ export function prepareGroup(
     }
     for (const piece of pieces) {
       if (includeIssues) exceptionCoverage.push(piece);
-      spans.push({ ...piece, kind: 'exception', source: exception, paid: exception.paid });
+      streams.exception.push({
+        ...piece,
+        kind: 'exception',
+        source: exception,
+        paid: exception.paid,
+      });
     }
   }
   if (reconciled)
@@ -232,7 +282,7 @@ export function prepareGroup(
       }
     }
   return {
-    spans,
+    streams,
     issues,
     expectedByAssignment,
     actual: actual.length ? unionIntervals(actual) : [],

@@ -31,6 +31,8 @@ export interface FactGroup {
   readonly records: WorkRecord[];
   readonly events: WorkEvent[];
   readonly exceptions: WorkException[];
+  /** Null denotes mixed authored zones; undefined means no authored zone yet. */
+  commonZone?: string | null;
 }
 
 export function compareText(left: string, right: string): number {
@@ -69,8 +71,17 @@ type Owner = { readonly personId: string; readonly engagementId: string };
 /** The two identifiers are opaque; use their native keys, not a serialized tuple per fact. */
 class OwnerIndex<T> {
   private readonly people = new Map<string, Map<string, T>>();
+  private lastPerson?: string;
+  private lastEngagement?: string;
+  private lastValue?: T;
   get(owner: Owner): T | undefined {
-    return this.people.get(owner.personId)?.get(owner.engagementId);
+    if (this.lastPerson === owner.personId && this.lastEngagement === owner.engagementId)
+      return this.lastValue;
+    const value = this.people.get(owner.personId)?.get(owner.engagementId);
+    this.lastPerson = owner.personId;
+    this.lastEngagement = owner.engagementId;
+    this.lastValue = value;
+    return value;
   }
   set(owner: Owner, value: T): void {
     let engagements = this.people.get(owner.personId);
@@ -79,6 +90,9 @@ class OwnerIndex<T> {
       this.people.set(owner.personId, engagements);
     }
     engagements.set(owner.engagementId, value);
+    this.lastPerson = owner.personId;
+    this.lastEngagement = owner.engagementId;
+    this.lastValue = value;
   }
   *values(): IterableIterator<T> {
     for (const engagements of this.people.values()) yield* engagements.values();
@@ -149,7 +163,7 @@ function transitionWindow(
 export function prepareAccountingContext(input: ContextInput): AccountingContextPlan {
   const { query } = input;
   assertInterval(query);
-  const dates = new AccountingDates();
+  const dates = new AccountingDates(query);
   const selected = selector(query);
   const policies = new Map<string, WorkTimePolicy>();
   for (const policy of input.policies) policies.set(policy.id, policy);
@@ -256,11 +270,14 @@ export function requiredContext(
 export function recordAttributedTo(
   record: WorkRecord,
   query: Interval,
-  day = localDayInterval,
+  dates?: AccountingDates,
 ): boolean {
   if (record.rosterDate === undefined)
     return record.startMs >= query.startMs && record.startMs < query.endMs;
-  return overlaps(day(record.rosterDate, record.timeZone ?? 'UTC'), query);
+  const zone = record.timeZone ?? 'UTC';
+  return dates
+    ? dates.rosterDayMatches(record.rosterDate, zone)
+    : overlaps(localDayInterval(record.rosterDate, zone), query);
 }
 
 /** Select the exact fact set that can affect quantities, discrepancies or provenance. */
@@ -307,6 +324,11 @@ export function collectGroups(
     }
     return group;
   };
+  function observeZone(group: FactGroup, zone: string | undefined): void {
+    if (zone === undefined || group.commonZone === null) return;
+    if (group.commonZone === undefined) group.commonZone = zone;
+    else if (group.commonZone !== zone) group.commonZone = null;
+  }
   const reference = (table: FactTable, value: Entity, group?: FactGroup): void => {
     if (!includeReferences) return;
     const ref = { table, id: value.id, revision: value.revision };
@@ -328,6 +350,7 @@ export function collectGroups(
       continue;
     const group = groupFor(arrangement);
     group.arrangements.push(arrangement);
+    observeZone(group, arrangement.timeZone);
     reference('arrangements', arrangement, group);
   }
   for (const exception of facts.exceptions) {
@@ -351,7 +374,7 @@ export function collectGroups(
     const context = existing?.context ?? contextFor(plan, assignment);
     if (
       !overlaps(assignment, context) &&
-      !overlaps(plan.dates.day(assignment.rosterDate, assignment.timeZone), query) &&
+      !plan.dates.rosterDayMatches(assignment.rosterDate, assignment.timeZone) &&
       !(
         assignment.kind === 'active' &&
         existing &&
@@ -361,6 +384,7 @@ export function collectGroups(
       continue;
     const group = existing ?? groupFor(assignment);
     group.assignments.push(assignment);
+    observeZone(group, assignment.timeZone);
     reference('assignments', assignment, group);
   }
   for (const record of facts.records) {
@@ -377,10 +401,11 @@ export function collectGroups(
       !ownsEvent &&
       record.state === 'current' &&
       record.endMs !== null &&
-      recordAttributedTo(record, query, (date, zone) => plan.dates.day(date, zone));
+      recordAttributedTo(record, query, plan.dates);
     if (!contributesTime && !ownsEvent && !contributesDuty) continue;
     const group = existing ?? groupFor(record);
     group.records.push(record);
+    observeZone(group, record.timeZone);
     reference('records', record, group);
     for (const eventId of record.evidence.eventIds ?? []) recordedEvents.add(eventId);
   }

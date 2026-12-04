@@ -2,7 +2,7 @@ import type { DayKind, Interval, WorkEntry, WorkIssue, WorkSummary } from './mod
 import { compareText } from './accounting-context.js';
 import type { FactGroup } from './accounting-context.js';
 import type { CalendarSegment } from './accounting-calendar.js';
-import type { TimeSpan } from './accounting-sweep.js';
+import type { TimeSpan, ActiveSpans } from './accounting-sweep.js';
 
 export type MutableSummary = { -readonly [K in keyof WorkSummary]: WorkSummary[K] } & {
   byDayKind: Record<DayKind, number>;
@@ -47,11 +47,7 @@ export function sourceIds(spans: Iterable<TimeSpan>): string[] {
   for (const span of spans) ids.add(span.source.id);
   return [...ids].sort(compareText);
 }
-function attribution(
-  metadata: CalendarSegment,
-  spans: ReadonlySet<TimeSpan>,
-  withSourceIds: boolean,
-) {
+function attribution(metadata: CalendarSegment, spans: ActiveSpans, withSourceIds: boolean) {
   const codes = new Set(metadata.codes),
     activities = new Set<string>(),
     locations = new Set<string>();
@@ -81,12 +77,9 @@ function workCodes(metadata: CalendarSegment, sourceCodes: readonly string[]): r
   for (const code of sourceCodes) codes.add(code);
   return [...codes].sort(compareText);
 }
-export function entryAttribution(
-  metadata: CalendarSegment,
-  spans: ReadonlySet<TimeSpan>,
-): EntryAttribution {
+export function entryAttribution(metadata: CalendarSegment, spans: ActiveSpans): EntryAttribution {
   if (spans.size === 1) {
-    const source = spans.values().next().value!.source;
+    const source = spans.first!.source;
     return {
       codes: workCodes(
         metadata,
@@ -180,11 +173,11 @@ export function addDimensions(
 export function addWorkAttribution(
   summary: MutableSummary,
   metadata: CalendarSegment,
-  spans: ReadonlySet<TimeSpan>,
+  spans: ActiveSpans,
   duration: number,
 ): void {
   if (spans.size === 1) {
-    const source = spans.values().next().value!.source;
+    const source = spans.first!.source;
     if ('classificationCodes' in source) {
       if (source.activityId) addDimension(summary.byActivity, source.activityId, duration);
       if (source.locationId) addDimension(summary.byLocation, source.locationId, duration);
