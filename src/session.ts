@@ -8,35 +8,71 @@ export interface WorkforceOptions {
   readonly store: WorkforceStore;
   readonly scopeId: string;
   readonly clock?: () => number;
+  readonly actorId?: string;
+  readonly defaultTimeZone?: string;
+  readonly defaultEngagementId?: string;
+  readonly defaultAssignmentState?: 'draft' | 'published';
 }
 export class Session {
   snapshot?: string;
   readonly changes: StoreChange[] = [];
+  private readonly identities = new Map<Table, Map<string, Entity | undefined>>();
+  private identityTable(table: Table): Map<string, Entity | undefined> {
+    let rows = this.identities.get(table);
+    if (!rows) {
+      rows = new Map();
+      this.identities.set(table, rows);
+    }
+    return rows;
+  }
   constructor(
     readonly options: WorkforceOptions,
-    readonly command: CommandContext,
+    readonly command: Required<CommandContext>,
     readonly atMs: number,
   ) {}
+  async findBatch<Q extends Record<string, StoreQuery>>(
+    queries: Q,
+  ): Promise<{ [K in keyof Q]: Tables[Q[K]['table']][] }> {
+    const pending: Record<string, StoreQuery> = Object.create(null);
+    const rows: Record<string, Entity[]> = Object.create(null);
+    let remaining = 0;
+    for (const [name, query] of Object.entries(queries)) {
+      pending[name] = { ...query, limit: 1000 };
+      rows[name] = [];
+      remaining++;
+    }
+    while (remaining) {
+      const result = await this.options.store.read(this.options.scopeId, pending, this.snapshot);
+      this.snapshot = result.snapshotToken;
+      for (const [name, page] of Object.entries(result.pages)) {
+        const query = pending[name]!;
+        const output = rows[name]!;
+        for (const row of page.items) output.push(row);
+        if (output.length > 100000)
+          throw new WorkforceError('LIMIT_EXCEEDED', 'Operation exceeds the bounded record limit.');
+        if (page.nextCursor === undefined) {
+          delete pending[name];
+          remaining--;
+        } else pending[name] = { ...query, afterId: page.nextCursor };
+      }
+    }
+    return rows as { [K in keyof Q]: Tables[Q[K]['table']][] };
+  }
   async find<K extends Table>(
     table: K,
     query: Omit<StoreQuery, 'table'> = {},
   ): Promise<Tables[K][]> {
-    const rows: Tables[K][] = [];
-    let afterId: string | undefined;
-    do {
-      const result = await this.options.store.read(
-        this.options.scopeId,
-        { data: { ...query, table, limit: 1000, afterId } },
-        this.snapshot,
-      );
-      this.snapshot = result.snapshotToken;
-      const page = result.pages.data!;
-      for (const row of page.items) rows.push(row as Tables[K]);
-      if (rows.length > 100000)
-        throw new WorkforceError('LIMIT_EXCEEDED', 'Operation exceeds the bounded record limit.');
-      afterId = page.nextCursor;
-    } while (afterId !== undefined);
-    return rows;
+    return (await this.findBatch({ data: { ...query, table } })).data;
+  }
+  /** Batch known identity lookups, including known missing rows, for a command. */
+  async prefetch<K extends Table>(table: K, ids: Iterable<string>): Promise<void> {
+    const cache = this.identityTable(table);
+    const needed = new Set<string>();
+    for (const id of ids) if (!cache.has(id)) needed.add(id);
+    if (!needed.size) return;
+    const rows = await this.find(table, { ids: [...needed] });
+    for (const id of needed) cache.set(id, undefined);
+    for (const row of rows) cache.set(row.id, row);
   }
   async get<K extends Table>(table: K, id: string): Promise<Tables[K]> {
     const row = await this.optional(table, id);
@@ -44,10 +80,9 @@ export class Session {
     return row;
   }
   async optional<K extends Table>(table: K, id: string): Promise<Tables[K] | undefined> {
-    for (const change of this.changes)
-      if (change.table === table && change.value.id === id) return change.value as Tables[K];
-    const rows = await this.find(table, { ids: [id] });
-    return rows[0];
+    const cache = this.identityTable(table);
+    if (!cache.has(id)) await this.prefetch(table, [id]);
+    return cache.get(id) as Tables[K] | undefined;
   }
   create<K extends Table>(table: K, input: CreateInput<Tables[K]>): Tables[K] {
     const value = {
@@ -85,6 +120,7 @@ export class Session {
   private put<K extends Table>(table: K, value: Tables[K], expectedRevision: number | null): void {
     validateEntity(table, value);
     this.changes.push({ table, value, expectedRevision } as StoreChange);
+    this.identityTable(table).set(value.id, value);
   }
 }
 export interface Runner {
@@ -99,6 +135,11 @@ export interface Runner {
 }
 export function createRunner(options: WorkforceOptions): Runner {
   assertText(options.scopeId, 'scopeId');
+  if (options.actorId !== undefined) assertText(options.actorId, 'actorId');
+  if (options.defaultEngagementId !== undefined)
+    assertText(options.defaultEngagementId, 'defaultEngagementId');
+  if (options.defaultTimeZone !== undefined)
+    new Intl.DateTimeFormat('en', { timeZone: options.defaultTimeZone });
   return {
     options,
     session() {
@@ -115,8 +156,17 @@ export function createRunner(options: WorkforceOptions): Runner {
       reason?: string,
     ): Promise<T> {
       assertText(input.commandId, 'commandId');
-      assertText(input.actorId, 'actorId');
-      const payloadKey = canonicalKey({ operation, input, reason });
+      if (
+        options.actorId !== undefined &&
+        input.actorId !== undefined &&
+        input.actorId !== options.actorId
+      )
+        throw new WorkforceError('INVALID_RECORD', 'Command actor differs from the bound actor.');
+      const actorId = options.actorId ?? input.actorId;
+      if (actorId === undefined)
+        throw new WorkforceError('INVALID_RECORD', 'Supply an actor or bind one to the facade.');
+      assertText(actorId, 'actorId');
+      const payloadKey = canonicalKey({ operation, input: { ...input, actorId }, reason });
       const prior = await options.store.command(options.scopeId, input.commandId);
       if (prior) {
         if (prior.payloadKey !== payloadKey)
@@ -126,7 +176,7 @@ export function createRunner(options: WorkforceOptions): Runner {
       const atMs = (options.clock ?? Date.now)();
       if (!Number.isSafeInteger(atMs))
         throw new WorkforceError('INVALID_RECORD', 'Clock must return integer epoch milliseconds.');
-      const session = new Session(options, input, atMs);
+      const session = new Session(options, { commandId: input.commandId, actorId }, atMs);
       let result: T;
       try {
         result = await apply(session);
@@ -146,7 +196,7 @@ export function createRunner(options: WorkforceOptions): Runner {
         expectedSnapshot: session.snapshot,
         audit: {
           commandId: input.commandId,
-          actorId: input.actorId,
+          actorId,
           atMs,
           ...(reason === undefined ? {} : { reason }),
         },

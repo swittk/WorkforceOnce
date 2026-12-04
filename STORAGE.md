@@ -21,10 +21,9 @@ it may conservatively conflict on unrelated writes.
 
 Configuration lookups use explicit IDs. Person/engagement and time predicates
 bound operational facts. Use native indexes for scope, identity, person,
-engagement, interval boundaries, roster date, source, raw-event ownership,
+engagement, interval boundaries, roster date, activity, location, state, source, raw-event ownership,
 pattern occurrence and revision history.
-The reference adapter indexes identity/person/source/pattern and filters selected
-buckets for overlap. It does not claim database-scale indexing.
+The reference adapter indexes identity/person/activity/location/state/source/pattern/event ownership and filters selected buckets for overlap. It does not claim database-scale indexing.
 
 ## Commits
 
@@ -60,6 +59,6 @@ This draft has no database-specific adapter. Run the storage conformance suite
 against each durable adapter and add real concurrent-transaction tests for that
 database before adoption.
 
-The eventIds selector returns records referencing any selected event. The
+The sources selector matches any selected source identity; activityIds, locationIds and states select matching scalar fields. All selectors combine with AND. Named result sets may be fetched together and paginated under one snapshot. The eventIds selector returns records referencing any selected event. The
 rosterDateRange selector is a half-open local-date range; it is independent of
 physical overlap. Event references remain reserved across record revisions, including voided records, so raw evidence cannot silently be reused. A revision cannot drop an existing raw-event reference.

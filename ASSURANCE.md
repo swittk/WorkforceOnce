@@ -17,6 +17,9 @@ Run npm run check to type-check, build and execute the test corpus. It includes:
   insertions, preserved historical reviews and failure between read and commit.
 - Event reconciliation, adjacent sessions and deliberate ownership of discarded
   or corrected evidence.
+- Progressive configuration, bound actor and local-date defaults, inherited
+  activity definitions, logical duty counts, bulk command read bounds, partial
+  corrections, granular review, acknowledgement freshness and summary parity.
 
 The tests use synthetic data. They verify the reference adapter and library
 contract; they are not a conformance result for an unimplemented database adapter.

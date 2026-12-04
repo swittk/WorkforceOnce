@@ -1,42 +1,61 @@
 # API
 
-createWorkforce({ store, scopeId, clock? }) returns a resource facade.
+createWorkforce({ store, scopeId, actorId?, defaultTimeZone?, defaultEngagementId?, defaultAssignmentState?, clock? }) returns a resource facade.
 The scope identifies an application workspace or tenant. People and engagements
 are external IDs; an engagement is an independent working relationship whose
 policies and thresholds apply.
 
-Mutations take commandId and actorId alongside domain fields. Reusing a command
+Mutations take commandId and an actorId unless the authenticated actor is bound to the facade. A command cannot override a different bound actor. Reusing a command
 ID with identical input returns the original result. Changed input conflicts.
 Corrections take expectedRevision and a nonempty reason. The pre-release
 contract has one current shape, without legacy aliases.
 
 ## Resources
 
-| Resource                                      | Operations                                                                              |
-| --------------------------------------------- | --------------------------------------------------------------------------------------- |
-| activities, calendars, policies, arrangements | create, createMany, revise, get, find, history                                          |
-| patterns                                      | create, createMany, revise, preview, materialize, get, find, history                    |
-| assignments                                   | create, createMany, publish, reschedule, copy, swap, cancel, get, find, history         |
-| events                                        | record, recordMany, get, find, history                                                  |
-| attendance                                    | record, recordMany, import, confirm, correct, void, reconcileEvents, get, find, history |
-| exceptions                                    | record, approve, reject, cancel, get, find, history                                     |
-| time                                          | calculate, summarize, entries                                                           |
-| reviews                                       | approve, reopen, status, get, find, history                                             |
+| Resource                                      | Operations                                                                                                       |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| activities, calendars, policies, arrangements | create, createMany, revise, get, find, history                                                                   |
+| patterns                                      | create, createMany, revise, preview, materialize, get, find, history                                             |
+| assignments                                   | create, createMany, createFromActivity, publish, publishMany, reschedule, copy, swap, cancel, get, find, history |
+| events                                        | record, recordMany, get, find, history                                                                           |
+| attendance                                    | record, recordMany, import, confirm, confirmMany, correct, void, reconcileEvents, get, find, history             |
+| exceptions                                    | record, approve, reject, cancel, get, find, history                                                              |
+| time                                          | calculate, summarize, entries                                                                                    |
+| reviews                                       | approve, approveMany, reopen, status, get, find, history                                                         |
 
-Definitions and policies use explicit full values on revision.
+Definitions and policies use explicit full values on revision. Creation defaults
+are normalized to the canonical persisted shape. Policy and calendar references
+on arrangements are optional; configure them progressively.
+
+## Subject and date defaults
+
+For assignments, patterns, unlinked attendance, clock events and exceptions,
+an omitted engagement is inferred from the one applicable arrangement at the
+instant or authored date. If none applies, use the configured defaultEngagementId
+(or the per-person engagement ID "default"). Multiple applicable engagements
+require an explicit choice. An explicit engagement remains usable without a
+configured arrangement.
+
+Resolve omitted time zones from the applicable arrangement, then defaultTimeZone,
+then UTC. Persist resolved values rather than depend on the runtime's local zone.
+An omitted rosterDate on direct creation means the local start date. Copy and
+reschedule preserve the original roster-date offset relative to the local start
+date unless explicitly overridden.
 
 ## Definitions and policies
 
 WorkActivityDefinition names a work category. Active work and standby are
-distinct physical kinds. Default local segments can populate application forms;
-creating an assignment still requires explicit instants.
+distinct physical kinds. Direct assignments inherit work kind and classification codes when omitted.
+Create an assignment using explicit instants, or createFromActivity using an
+activity definition with default local segments and an authored date. Segment
+offsets are explicit; no overnight interval is guessed from reversed clocks.
 
 Classification codes are caller-defined labels such as training or night.
 Policy clock windows can add labels to physical time. They do not set a wage,
 legal entitlement or payroll category. Regular, daily-overtime and
 weekly-overtime are separate calculated time classes.
 
-Each effective arrangement references a calendar and policy and has one
+Each effective arrangement can reference a calendar and policy and has one
 expectation mode:
 
 - assignments: published active assignments establish expected work.
@@ -48,17 +67,46 @@ engagement cannot overlap. Different engagements calculate separately.
 
 ## Planning
 
-Assignments default to draft, active work, no breaks and no labels. Publishing
-makes them expected work. Reschedule requires new start/end instants, roster
-date and reason. Unless supplied, breaks move by the start-time difference and
+Assignments default to the facade's defaultAssignmentState (otherwise draft),
+active work, no breaks and no labels unless inherited from the activity.
+Publishing makes them expected work. Reschedule requires new start/end instants,
+expected revision and reason; roster date and time zone are optional. Unless supplied, breaks move by the start-time difference and
 must still fit. Attendance is unchanged.
 
 Copy takes explicit new instants and creates a draft with a new identity,
-independent of recurrence/import provenance. Swap exchanges two assignments'
-person/engagement owners atomically.
+independent of recurrence/import provenance. Copy to a different person resolves
+that person's engagement rather than borrowing the original one. Swap exchanges
+two assignments' person/engagement owners atomically.
 
-Patterns define an original anchor date, daily/weekly cadence, interval,
-optional weekdays, local segments, exclusions and replacement overrides.
+```ts
+const plan = await workforce.assignments.create({
+  commandId,
+  id,
+  personId,
+  startMs,
+  endMs,
+});
+const duties = await workforce.assignments.createFromActivity({
+  commandId: templateCommandId,
+  personId,
+  activityId,
+  date: '2026-12-07',
+});
+await workforce.assignments.publishMany({
+  commandId: publishCommandId,
+  values: [{ id: plan.id, expectedRevision: plan.revision }],
+});
+```
+
+createFromActivity returns the concrete physical assignments (one per segment);
+their shared dutyId identifies the logical occurrence. The optional root id
+defaults to a stable command-derived identity. Bulk create and publication are
+atomic and use batched identity/arrangement lookups.
+
+Patterns define an original anchor date, daily/weekly cadence, optional interval
+(default one), weekdays, local segments, exclusions and replacement overrides.
+Segments and classification codes can be inherited from the referenced activity;
+exclusions and overrides default empty and disambiguation defaults reject.
 Segment start/end day offsets are relative to the roster date. untilDate is
 exclusive. Overrides replace only recurrence-selected dates; additional ad hoc
 work is an explicit assignment.
@@ -86,8 +134,12 @@ start of the local date. Physical elapsed time determines duration.
 ## Evidence and exceptions
 
 attendance.record accepts manual intervals, including unfinished records with
-endMs: null. An open record stays unresolved. Confirm copies a published
-assignment and its exact revision. An assignment has one confirmation; correct
+endMs omitted or null. An open record stays unresolved. Supply a person for ad
+hoc work, or assignmentId to infer the linked person, engagement, activity,
+location, roster date, time zone, classification codes and duty identity. The
+library pins the assignment revision; an explicitly supplied revision must match.
+Actual breaks are never inferred from a plan when recording observed work.
+Confirm explicitly copies a published assignment and its exact revision. An assignment has one confirmation; correct
 that record deliberately when actual attendance differs.
 
 events.record ingests an immutable event with an external source identity.
@@ -97,12 +149,19 @@ and derives work/break records. Include the check-in and every previously used
 event when adding a later check-out. Invalid sequences retain blocking issues;
 no end time is guessed.
 
-Correct replaces attendance details with a revision and reason while preserving
-original evidence references. Automated event reconciliation cannot overwrite
+Correct accepts a partial value patch with a revision and reason, preserving
+unspecified fields and original evidence references. Explicit null detaches
+optional assignment/activity/location/duty links or clears a pending break.
+A newly attached assignment is validated and pinned. A preserved historical
+assignment link does not repin when the plan changes. confirmMany accepts
+assignmentId and expectedAssignmentRevision for each selected plan; the record
+id can be omitted for a deterministic confirmation identity. Automated event reconciliation cannot overwrite
 a deliberately corrected or voided record.
 
-Leave starts requested; approval makes it eligible for accounting. Absence is
-an explicit approved fact. Approved leave can be cancelled with a reason.
+Leave defaults to requested; an authorized host may explicitly record an
+already approved exception. Approval makes leave eligible for accounting.
+Absence defaults to approved. Exception code defaults to its type, paid defaults
+false; date-based periods can infer their zone. Approved leave can be cancelled with a reason.
 Date-based leave resolves against scheduled active work, not a 24-hour credit.
 This API does not track balances, accrual or carryover.
 
@@ -132,24 +191,68 @@ Overlapping active records count once physically, while activity/code/location
 attribution can overlap. Standby stays separate. Daily overtime is removed
 before the weekly threshold classifies remaining work.
 
-Blocking issues prevent approval. Reopening retains the old snapshot in history.
-Reapproval requires the reopened revision. Corrections after approval make
-affected reviews stale; approval does not lock an entire period.
+Missing optional arrangements, policies and calendars are advisories. Work can
+be recorded, calculated and reviewed without them. Work without a resolved
+policy has unclassifiedMs, not invented regular/overtime categories; unresolved
+calendar classifications are null. Genuine unresolved evidence still blocks a
+normal approval, but never other workforce operations.
 
-Compensation should consume a current approved snapshot, join person/engagement
+approveMany accepts a shared startMs/endMs and values of
+{ id, personId, engagementId, expectedRevision?, acknowledgement? }. It uses one
+coherent fact set and returns approved and skipped targets. Unresolved targets
+do not prevent ready engagements from being approved. A stale entity revision
+or concurrent snapshot conflict must still be resolved, not bypassed.
+
+An explicit acknowledgement { inputKey, reason } permits a review of known
+quantities despite unresolved issues. Compute the key with calculationInputKey
+on the exact calculation; a changed input rejects the acknowledgement. The
+saved review retains the acknowledgement and every unresolved issue. This is
+not certification of complete time or payroll eligibility. Reopening retains
+the old snapshot in history, and reapproval requires the reopened revision.
+Corrections after approval make affected reviews stale.
+
+Compensation should inspect unresolved issues, unclassified quantities and any acknowledgement on a current approved snapshot, join person/engagement
 and classification references to effective rates, and preserve the review ID
 and revision in its result. WorkforceOnce calculates quantities; compensation
 rules determine money.
 
 ## Queries and errors
 
-Find accepts IDs, person IDs, engagement IDs, an optional start/end overlap
-interval, source, pattern ID, limit and cursor. It returns items, nextCursor and
+Find accepts IDs, person IDs, engagement IDs, activity IDs, location IDs,
+states, an optional start/end overlap interval, source or batched sources,
+pattern ID, roster-date range, limit and cursor. It returns items, nextCursor and
 snapshotToken. Reuse the token across pages.
 
 WorkforceError has a stable code, including REVISION_CONFLICT, SNAPSHOT_CONFLICT,
 IDEMPOTENCY_CONFLICT, INVALID_TRANSITION, INCOMPLETE_CONTEXT and REVIEW_BLOCKED.
 These differ from returned calculation issues such as missing attendance.
+
+A composed query uses one snapshot:
+
+```ts
+const result = await workforce.query({
+  personIds,
+  startMs,
+  endMs,
+  include: ['assignments', 'attendance', 'summaries', 'issues'],
+  raw: { locationIds: [locationId], assignmentStates: ['published'] },
+});
+```
+
+Raw selectors narrow displayed facts only; classification always uses complete
+selected engagements. Never reset weekly thresholds by prefiltering locations.
+Accounting entries retain activity/location attribution; dimensional work totals
+can overlap. Include entries when detailed attribution is needed. summarize
+and composed queries without entries aggregate through the same quantity
+calculation without constructing detailed entry objects.
+
+assignmentCount counts physical planned segments. plannedDutyCount and
+workedDutyCount count distinct logical occurrences, with corresponding activity
+breakdowns. Worked counts require positive closed active work, not confirmation
+of every planned segment. Roster-attributed counts belong to the authored local
+day (not each physical segment or calendar slice); a raw record with no roster
+date uses its physical start. Do not add roster-day counts across overlapping
+sub-day reports or use them as proof of payroll entitlement.
 
 The host authorizes callers and supplies immutable typed plain data. See
 [STORAGE.md](STORAGE.md) for persistence and transaction requirements.

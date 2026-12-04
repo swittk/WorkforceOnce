@@ -1,20 +1,22 @@
 import { WorkforceError } from './errors.js';
-import type { Entity, SourceRef, Table, Tables } from './model.js';
+import type { Entity, Table, Tables } from './model.js';
 import type {
   CommandReceipt,
   HistoricalRevision,
   StoreCommit,
   StorePage,
-  StoreQuery,
   StoreRead,
   WorkforceStore,
 } from './storage.js';
-import { startOfLocalDate } from './time.js';
+import { sourceKey, sourceOf, eventIdsOf, prepareSelector } from './store-selectors.js';
 
 type Value = Tables[Table];
 interface TableState {
   rows: Map<string, Value>;
   people: Map<string, Set<string>>;
+  activities: Map<string, Set<string>>;
+  locations: Map<string, Set<string>>;
+  states: Map<string, Set<string>>;
   sources: Map<string, string>;
   eventOwners: Map<string, string>;
   occurrences: Map<string, string>;
@@ -26,15 +28,6 @@ interface ScopeState {
   tables: Map<Table, TableState>;
   commands: Map<string, CommandReceipt>;
 }
-const sourceKey = (source: SourceRef) => JSON.stringify([source.system, source.id]);
-function sourceOf(value: Value): SourceRef | undefined {
-  if ('source' in value) return value.source;
-  if ('evidence' in value) return value.evidence.source;
-  return undefined;
-}
-function eventIdsOf(value: Value): readonly string[] {
-  return 'evidence' in value ? (value.evidence.eventIds ?? []) : [];
-}
 function occurrenceOf(value: Value): string | undefined {
   return 'occurrenceKey' in value && value.occurrenceKey !== undefined
     ? JSON.stringify([value.patternId, value.occurrenceKey])
@@ -42,62 +35,6 @@ function occurrenceOf(value: Value): string | undefined {
 }
 function token(scopeId: string, scope: ScopeState): string {
   return JSON.stringify([scopeId, scope.generation]);
-}
-function prepareSelector(query: StoreQuery) {
-  const ids = query.ids && new Set(query.ids);
-  const people = query.personIds && new Set(query.personIds);
-  const engagements = query.engagementIds && new Set(query.engagementIds);
-  const events = query.eventIds && new Set(query.eventIds);
-  const source = query.source && sourceKey(query.source);
-  const matches = (value: Value): boolean => {
-    if (query.afterId !== undefined && value.id <= query.afterId) return false;
-    if (ids && !ids.has(value.id)) return false;
-    if (people && (!('personId' in value) || !people.has(value.personId))) return false;
-    if (engagements && (!('engagementId' in value) || !engagements.has(value.engagementId)))
-      return false;
-    if (source !== undefined) {
-      const actual = sourceOf(value);
-      if (!actual || sourceKey(actual) !== source) return false;
-    }
-    if (
-      query.rosterDateRange &&
-      (!('rosterDate' in value) ||
-        !value.rosterDate ||
-        value.rosterDate < query.rosterDateRange.startDate ||
-        value.rosterDate >= query.rosterDateRange.endDate)
-    )
-      return false;
-    if (events) {
-      let found = false;
-      for (const id of eventIdsOf(value))
-        if (events.has(id)) {
-          found = true;
-          break;
-        }
-      if (!found) return false;
-    }
-    if (
-      query.patternId !== undefined &&
-      (!('patternId' in value) || value.patternId !== query.patternId)
-    )
-      return false;
-    if (query.overlap) {
-      const { startMs, endMs } = query.overlap;
-      if ('startMs' in value)
-        return value.startMs < endMs && (value.endMs === null || value.endMs > startMs);
-      if ('atMs' in value) return value.atMs >= startMs && value.atMs < endMs;
-      if ('period' in value) {
-        const p = value.period;
-        const a = p.kind === 'interval' ? p.startMs : startOfLocalDate(p.startDate, p.timeZone);
-        const b = p.kind === 'interval' ? p.endMs : startOfLocalDate(p.endDate, p.timeZone);
-        return a < b && a < endMs && b > startMs;
-      }
-      if ('snapshot' in value)
-        return value.snapshot.query.startMs < endMs && value.snapshot.query.endMs > startMs;
-    }
-    return true;
-  };
-  return { ids, people, events, source, matches };
 }
 function addIndex(map: Map<string, Set<string>>, key: string, id: string): void {
   let set = map.get(key);
@@ -109,6 +46,11 @@ function addIndex(map: Map<string, Set<string>>, key: string, id: string): void 
 }
 function removeIndices(table: TableState, value: Value): void {
   if ('personId' in value) table.people.get(value.personId)?.delete(value.id);
+  if ('activityId' in value && value.activityId !== undefined)
+    table.activities.get(value.activityId)?.delete(value.id);
+  if ('locationId' in value && value.locationId !== undefined)
+    table.locations.get(value.locationId)?.delete(value.id);
+  if ('state' in value) table.states.get(value.state)?.delete(value.id);
   const source = sourceOf(value);
   if (source) table.sources.delete(sourceKey(source));
   for (const id of eventIdsOf(value)) table.eventOwners.delete(id);
@@ -119,6 +61,11 @@ function removeIndices(table: TableState, value: Value): void {
 }
 function addIndices(table: TableState, value: Value): void {
   if ('personId' in value) addIndex(table.people, value.personId, value.id);
+  if ('activityId' in value && value.activityId !== undefined)
+    addIndex(table.activities, value.activityId, value.id);
+  if ('locationId' in value && value.locationId !== undefined)
+    addIndex(table.locations, value.locationId, value.id);
+  if ('state' in value) addIndex(table.states, value.state, value.id);
   const source = sourceOf(value);
   if (source) table.sources.set(sourceKey(source), value.id);
   for (const id of eventIdsOf(value)) table.eventOwners.set(id, value.id);
@@ -150,6 +97,9 @@ export function createMemoryStore(): WorkforceStore {
       table = {
         rows: new Map(),
         people: new Map(),
+        activities: new Map(),
+        locations: new Map(),
+        states: new Map(),
         sources: new Map(),
         eventOwners: new Map(),
         occurrences: new Map(),
@@ -180,6 +130,13 @@ export function createMemoryStore(): WorkforceStore {
         else if (selector.source !== undefined) {
           const id = table.sources.get(selector.source);
           ids = id === undefined ? [] : [id];
+        } else if (selector.sources) {
+          const selected = new Set<string>();
+          for (const source of selector.sources) {
+            const id = table.sources.get(source);
+            if (id !== undefined) selected.add(id);
+          }
+          ids = selected;
         } else if (selector.events) {
           const selected = new Set<string>();
           for (const eventId of selector.events) {
@@ -193,7 +150,17 @@ export function createMemoryStore(): WorkforceStore {
             for (const id of table.people.get(person) ?? []) selected.add(id);
           ids = selected;
         } else if (query.patternId !== undefined) ids = table.patterns.get(query.patternId) ?? [];
-        else ids = table.rows.keys();
+        else if (selector.activities || selector.locations || selector.states) {
+          const keys = selector.activities ?? selector.locations ?? selector.states!;
+          const index = selector.activities
+            ? table.activities
+            : selector.locations
+              ? table.locations
+              : table.states;
+          const selected = new Set<string>();
+          for (const key of keys) for (const id of index.get(key) ?? []) selected.add(id);
+          ids = selected;
+        } else ids = table.rows.keys();
         const found: Entity[] = [];
         for (const id of ids) {
           const row = table.rows.get(id);

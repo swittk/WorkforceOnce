@@ -68,8 +68,8 @@ export interface WorkArrangement extends Entity {
   readonly effectiveFrom: LocalDate;
   readonly effectiveTo?: LocalDate;
   readonly timeZone: string;
-  readonly calendarId: string;
-  readonly policyId: string;
+  readonly calendarId?: string;
+  readonly policyId?: string;
   readonly expectation:
     | { readonly kind: 'assignments' }
     | { readonly kind: 'weekly'; readonly minutes: number }
@@ -89,6 +89,8 @@ export interface WorkAssignment extends Entity, Interval {
   readonly source?: SourceRef;
   readonly patternId?: string;
   readonly occurrenceKey?: string;
+  /** Groups physical segments belonging to one authored duty occurrence. */
+  readonly dutyId?: string;
 }
 export interface WorkPattern extends Entity {
   readonly personId: string;
@@ -131,6 +133,8 @@ export interface WorkRecord extends Entity {
   readonly activityId?: string;
   readonly locationId?: string;
   readonly rosterDate?: LocalDate;
+  readonly timeZone?: string;
+  readonly dutyId?: string;
   readonly classificationCodes: readonly string[];
   readonly evidence: {
     readonly kind: 'manual' | 'confirmation' | 'events' | 'import';
@@ -174,10 +178,10 @@ export interface WorkEntry extends Interval {
   readonly personId: string;
   readonly engagementId: string;
   readonly kind: 'work' | 'standby' | 'break' | 'leave' | 'absence';
-  readonly timeClass: 'regular' | 'daily-overtime' | 'weekly-overtime' | null;
+  readonly timeClass: 'regular' | 'daily-overtime' | 'weekly-overtime' | 'unclassified' | null;
   readonly quantityMs: number;
   readonly creditedMs: number;
-  readonly dayKind: DayKind;
+  readonly dayKind: DayKind | null;
   readonly localDate: LocalDate;
   readonly paid: boolean;
   readonly codes: readonly string[];
@@ -194,6 +198,7 @@ export interface WorkSummary {
   readonly workedMs: number;
   readonly creditedMs: number;
   readonly regularMs: number;
+  readonly unclassifiedMs: number;
   readonly dailyOvertimeMs: number;
   readonly weeklyOvertimeMs: number;
   readonly breakMs: number;
@@ -205,6 +210,11 @@ export interface WorkSummary {
   readonly outsidePlanMs: number;
   readonly unexplainedMs: number;
   readonly assignmentCount: number;
+  /** Distinct planned/observed duty occurrences, attributed to their roster dates. */
+  readonly plannedDutyCount: number;
+  readonly workedDutyCount: number;
+  readonly plannedDutiesByActivity: Readonly<Record<string, number>>;
+  readonly workedDutiesByActivity: Readonly<Record<string, number>>;
   readonly expectedWeeklyMinutes?: number;
   readonly byDayKind: Readonly<Record<DayKind, number>>;
   readonly byCode: Readonly<Record<string, number>>;
@@ -240,6 +250,8 @@ export interface WorkReview extends Entity {
   readonly inputKey: string;
   readonly approvedBy: string;
   readonly approvedAtMs: number;
+  /** Explicitly acknowledged unresolved facts are not certified complete. */
+  readonly acknowledgement?: { readonly reason: string; readonly inputKey: string };
   readonly reopenReason?: string;
 }
 export interface Tables {
@@ -260,7 +272,7 @@ export type Data<T extends Entity> = Omit<T, keyof Entity>;
 export type CreateInput<T extends Entity> = Data<T> & { readonly id: string };
 export interface CommandContext {
   readonly commandId: string;
-  readonly actorId: string;
+  readonly actorId?: string;
 }
 export interface Audit {
   readonly commandId: string;

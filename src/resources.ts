@@ -19,6 +19,10 @@ export interface FindInput {
   readonly startMs?: number;
   readonly endMs?: number;
   readonly source?: SourceRef;
+  readonly sources?: readonly SourceRef[];
+  readonly activityIds?: readonly string[];
+  readonly locationIds?: readonly string[];
+  readonly states?: readonly string[];
   readonly patternId?: string;
   readonly eventIds?: readonly string[];
   readonly rosterDateRange?: { readonly startDate: string; readonly endDate: string };
@@ -57,6 +61,10 @@ export function readers<K extends Table>(runner: Runner, table: K) {
         engagementIds: input.engagementIds,
         overlap,
         source: input.source,
+        sources: input.sources,
+        activityIds: input.activityIds,
+        locationIds: input.locationIds,
+        states: input.states,
         patternId: input.patternId,
         eventIds: input.eventIds,
         rosterDateRange: input.rosterDateRange,
@@ -91,8 +99,8 @@ export async function validateReferences<K extends Table>(
   if ('activityId' in value && value.activityId) await session.get('activities', value.activityId);
   if (table === 'arrangements') {
     const row = value as CreateInput<Tables['arrangements']>;
-    await session.get('calendars', row.calendarId);
-    await session.get('policies', row.policyId);
+    if (row.calendarId !== undefined) await session.get('calendars', row.calendarId);
+    if (row.policyId !== undefined) await session.get('policies', row.policyId);
     const others = new Map<string, Tables['arrangements']>();
     for (const existing of await session.find('arrangements', {
       personIds: [row.personId],
@@ -132,20 +140,82 @@ export async function insert<K extends Table>(
   return session.create(table, value);
 }
 export type ConfigTable = 'activities' | 'calendars' | 'policies' | 'arrangements' | 'patterns';
+type ConfigDefaults = {
+  activities: 'kind' | 'classificationCodes';
+  calendars: 'overrides';
+  policies: 'weekStartsOn' | 'paidBreaks' | 'latenessToleranceMinutes' | 'windows';
+  arrangements: 'engagementId' | 'timeZone' | 'expectation';
+  patterns: never;
+};
+type OptionalFields<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
+export type ConfigInput<K extends ConfigTable> = OptionalFields<
+  CreateInput<Tables[K]>,
+  ConfigDefaults[K] & keyof CreateInput<Tables[K]>
+>;
+function configValue<K extends ConfigTable>(
+  session: Session,
+  table: K,
+  input: ConfigInput<K>,
+): CreateInput<Tables[K]> {
+  const defaults = session.options;
+  switch (table) {
+    case 'activities': {
+      const row = input as unknown as ConfigInput<'activities'>;
+      return {
+        ...row,
+        kind: row.kind ?? 'active',
+        classificationCodes: row.classificationCodes ?? [],
+      } as unknown as CreateInput<Tables[K]>;
+    }
+    case 'calendars': {
+      const row = input as unknown as ConfigInput<'calendars'>;
+      return { ...row, overrides: row.overrides ?? {} } as unknown as CreateInput<Tables[K]>;
+    }
+    case 'policies': {
+      const row = input as unknown as ConfigInput<'policies'>;
+      return {
+        ...row,
+        weekStartsOn: row.weekStartsOn ?? 1,
+        paidBreaks: row.paidBreaks ?? 'exclude',
+        latenessToleranceMinutes: row.latenessToleranceMinutes ?? 0,
+        windows: row.windows ?? [],
+      } as unknown as CreateInput<Tables[K]>;
+    }
+    case 'arrangements': {
+      const row = input as unknown as ConfigInput<'arrangements'>;
+      return {
+        ...row,
+        engagementId: row.engagementId ?? defaults.defaultEngagementId ?? 'default',
+        timeZone: row.timeZone ?? defaults.defaultTimeZone ?? 'UTC',
+        expectation: row.expectation ?? { kind: 'assignments' },
+      } as unknown as CreateInput<Tables[K]>;
+    }
+    default:
+      return input as CreateInput<Tables[K]>;
+  }
+}
 export function configResource<K extends ConfigTable>(runner: Runner, table: K) {
   return {
     ...readers(runner, table),
-    create(input: CreateInput<Tables[K]> & CommandContext): Promise<Tables[K]> {
+    create(input: ConfigInput<K> & CommandContext): Promise<Tables[K]> {
       return runner.run(table + '.create', input, (session) =>
-        insert(session, table, commandData(input) as unknown as CreateInput<Tables[K]>),
+        insert(
+          session,
+          table,
+          configValue(session, table, commandData(input) as unknown as ConfigInput<K>),
+        ),
       );
     },
     createMany(
-      input: CommandContext & { readonly values: readonly CreateInput<Tables[K]>[] },
+      input: CommandContext & { readonly values: readonly ConfigInput<K>[] },
     ): Promise<readonly Tables[K][]> {
       return runner.run(table + '.createMany', input, async (session) => {
+        const ids = new Set<string>();
+        for (const value of input.values) ids.add((value as CreateInput<Tables[K]>).id);
+        await session.prefetch(table, ids);
         const result: Tables[K][] = [];
-        for (const value of input.values) result.push(await insert(session, table, value));
+        for (const value of input.values)
+          result.push(await insert(session, table, configValue(session, table, value)));
         return result;
       });
     },

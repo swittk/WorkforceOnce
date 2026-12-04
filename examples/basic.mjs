@@ -1,7 +1,13 @@
 import { createWorkforce, createMemoryStore, resolveLocalDateTime } from '../dist/index.js';
-const workforce = createWorkforce({ store: createMemoryStore(), scopeId: 'example' });
+const workforce = createWorkforce({
+  store: createMemoryStore(),
+  scopeId: 'example',
+  actorId: 'supervisor',
+  defaultTimeZone: 'Asia/Bangkok',
+  defaultAssignmentState: 'published',
+});
 let sequence = 0;
-const command = () => ({ commandId: 'example-' + ++sequence, actorId: 'supervisor' });
+const command = () => ({ commandId: 'example-' + ++sequence });
 await workforce.calendars.create({
   ...command(),
   id: 'calendar',
@@ -22,9 +28,7 @@ await workforce.arrangements.create({
   ...command(),
   id: 'arrangement',
   personId: 'person-a',
-  engagementId: 'employment-a',
   effectiveFrom: '2026-01-01',
-  timeZone: 'Asia/Bangkok',
   calendarId: 'calendar',
   policyId: 'policy',
   expectation: { kind: 'assignments' },
@@ -40,17 +44,12 @@ await workforce.assignments.create({
   ...command(),
   id: 'assignment',
   personId: 'person-a',
-  engagementId: 'employment-a',
   startMs: at(480),
   endMs: at(1020),
-  rosterDate: '2026-11-02',
-  timeZone: 'Asia/Bangkok',
-  state: 'published',
   breaks: [{ startMs: at(720), endMs: at(780), paid: false }],
 });
 await workforce.attendance.confirm({
   ...command(),
-  id: 'attendance',
   assignmentId: 'assignment',
   expectedAssignmentRevision: 1,
 });

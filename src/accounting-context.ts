@@ -24,6 +24,7 @@ export interface FactGroup {
   readonly context: Interval;
   readonly policyIssues: readonly WorkIssue[];
   readonly leaveRanges: Interval[];
+  readonly inputs: InputReference[];
   readonly arrangements: WorkArrangement[];
   readonly assignments: WorkAssignment[];
   readonly records: WorkRecord[];
@@ -100,22 +101,22 @@ function countingWeek(atMs: number, row: DatedArrangement): Interval {
 /** A transition is ambiguous only when either active weekly policy's counting
  * week contains time governed by the other arrangement. A gap alone is not a conflict. */
 function transitionWindow(old: DatedArrangement, next: DatedArrangement): Interval | undefined {
-  if (!old.policy || !next.policy || !Number.isFinite(old.range.endMs)) return;
+  if (!Number.isFinite(old.range.endMs)) return;
   const a = old.arrangement,
     b = next.arrangement;
   if (
     a.timeZone === b.timeZone &&
     a.calendarId === b.calendarId &&
-    old.policy.weekStartsOn === next.policy.weekStartsOn &&
-    old.policy.weeklyThresholdMinutes === next.policy.weeklyThresholdMinutes
+    old.policy?.weekStartsOn === next.policy?.weekStartsOn &&
+    old.policy?.weeklyThresholdMinutes === next.policy?.weeklyThresholdMinutes
   )
     return;
   const oldWeek =
-    old.policy.weeklyThresholdMinutes === undefined
+    old.policy?.weeklyThresholdMinutes === undefined
       ? undefined
       : countingWeek(old.range.endMs - 1, old);
   const newWeek =
-    next.policy.weeklyThresholdMinutes === undefined
+    next.policy?.weeklyThresholdMinutes === undefined
       ? undefined
       : countingWeek(next.range.startMs, next);
   if (!(oldWeek && overlaps(oldWeek, next.range)) && !(newWeek && overlaps(newWeek, old.range)))
@@ -141,7 +142,11 @@ export function prepareAccountingContext(input: ContextInput): AccountingContext
       rows = [];
       byOwner.set(key, rows);
     }
-    rows.push({ arrangement, range, policy: policies.get(arrangement.policyId) });
+    rows.push({
+      arrangement,
+      range,
+      policy: arrangement.policyId === undefined ? undefined : policies.get(arrangement.policyId),
+    });
   }
   const engagements = new Map<string, EngagementContext>();
   let window: Interval = { startMs: query.startMs, endMs: query.endMs };
@@ -187,8 +192,8 @@ export function prepareAccountingContext(input: ContextInput): AccountingContext
       const ids = new Set([
         old.arrangement.id,
         next.arrangement.id,
-        old.policy!.id,
-        next.policy!.id,
+        ...(old.policy ? [old.policy.id] : []),
+        ...(next.policy ? [next.policy.id] : []),
       ]);
       policyIssues.push({
         code: 'weekly-policy-conflict',
@@ -236,11 +241,23 @@ export function requiredContext(
   return assignmentContext(prepareAccountingContext(input), input.exceptions ?? []);
 }
 
+/** Canonical roster-attributed records use the authored day; otherwise use their physical start. */
+export function recordAttributedTo(
+  record: WorkRecord,
+  query: Interval,
+  day = localDayInterval,
+): boolean {
+  if (record.rosterDate === undefined)
+    return record.startMs >= query.startMs && record.startMs < query.endMs;
+  return overlaps(day(record.rosterDate, record.timeZone ?? 'UTC'), query);
+}
+
 /** Select the exact fact set that can affect quantities, discrepancies or provenance. */
 export function collectGroups(
   facts: WorkFacts,
   query: WorkQuery,
   plan: AccountingContextPlan,
+  perEngagement = false,
 ): {
   readonly groups: readonly FactGroup[];
   readonly inputs: readonly InputReference[];
@@ -248,8 +265,6 @@ export function collectGroups(
   const selected = selector(query);
   const groups = new Map<string, FactGroup>();
   const references = new Map<string, InputReference>();
-  const usedPolicies = new Set<string>();
-  const usedCalendars = new Set<string>();
   const recordedEvents = new Set<string>();
   const contextEventIds = new Set<string>();
   for (const event of facts.events) {
@@ -267,6 +282,7 @@ export function collectGroups(
         context: contextFor(plan, value),
         policyIssues: plan.engagements.get(key)?.policyIssues ?? [],
         leaveRanges: [],
+        inputs: [],
         arrangements: [],
         assignments: [],
         records: [],
@@ -277,12 +293,10 @@ export function collectGroups(
     }
     return group;
   };
-  const reference = (table: FactTable, value: Entity): void => {
-    references.set(JSON.stringify([table, value.id]), {
-      table,
-      id: value.id,
-      revision: value.revision,
-    });
+  const reference = (table: FactTable, value: Entity, group?: FactGroup): void => {
+    const ref = { table, id: value.id, revision: value.revision };
+    if (perEngagement) group?.inputs.push(ref);
+    else references.set(JSON.stringify([table, value.id]), ref);
   };
   for (const arrangement of facts.arrangements) {
     if (
@@ -290,10 +304,9 @@ export function collectGroups(
       !overlaps(contextFor(plan, arrangement), arrangementRange(arrangement))
     )
       continue;
-    groupFor(arrangement).arrangements.push(arrangement);
-    usedPolicies.add(arrangement.policyId);
-    usedCalendars.add(arrangement.calendarId);
-    reference('arrangements', arrangement);
+    const group = groupFor(arrangement);
+    group.arrangements.push(arrangement);
+    reference('arrangements', arrangement, group);
   }
   for (const exception of facts.exceptions) {
     if (!selected(exception) || exception.state !== 'approved') continue;
@@ -302,7 +315,7 @@ export function collectGroups(
     const group = groupFor(exception);
     group.exceptions.push(exception);
     if (exception.period.kind === 'dates') group.leaveRanges.push(range);
-    reference('exceptions', exception);
+    reference('exceptions', exception, group);
   }
   for (const group of groups.values()) {
     const merged = unionIntervals(group.leaveRanges);
@@ -323,8 +336,9 @@ export function collectGroups(
       )
     )
       continue;
-    groupFor(assignment).assignments.push(assignment);
-    reference('assignments', assignment);
+    const group = groupFor(assignment);
+    group.assignments.push(assignment);
+    reference('assignments', assignment, group);
   }
   for (const record of facts.records) {
     if (!selected(record)) continue;
@@ -334,25 +348,53 @@ export function collectGroups(
       record.startMs < context.endMs &&
       (record.endMs === null || record.endMs > context.startMs);
     const ownsEvent = record.evidence.eventIds?.some((id) => contextEventIds.has(id)) ?? false;
-    if (!contributesTime && !ownsEvent) continue;
-    groupFor(record).records.push(record);
-    reference('records', record);
+    const contributesDuty =
+      !contributesTime &&
+      !ownsEvent &&
+      record.state === 'current' &&
+      record.endMs !== null &&
+      recordAttributedTo(record, query);
+    if (!contributesTime && !ownsEvent && !contributesDuty) continue;
+    const group = groupFor(record);
+    group.records.push(record);
+    reference('records', record, group);
     for (const eventId of record.evidence.eventIds ?? []) recordedEvents.add(eventId);
   }
   for (const event of facts.events) {
     if (!selected(event)) continue;
     if (!recordedEvents.has(event.id) && !contextEventIds.has(event.id)) continue;
-    groupFor(event).events.push(event);
-    reference('events', event);
+    const group = groupFor(event);
+    group.events.push(event);
+    reference('events', event, group);
   }
-  for (const policy of facts.policies)
-    if (usedPolicies.has(policy.id)) reference('policies', policy);
-  for (const calendar of facts.calendars)
-    if (usedCalendars.has(calendar.id)) reference('calendars', calendar);
+  const policies = new Map<string, WorkTimePolicy>();
+  for (const policy of facts.policies) {
+    policies.set(policy.id, policy);
+  }
+  const calendars = new Map<string, WorkFacts['calendars'][number]>();
+  for (const calendar of facts.calendars) {
+    calendars.set(calendar.id, calendar);
+  }
   const result = [...groups.values()].sort(
     (a, b) => compareText(a.personId, b.personId) || compareText(a.engagementId, b.engagementId),
   );
   for (const group of result) {
+    const groupPolicies = new Set<string>(),
+      groupCalendars = new Set<string>();
+    for (const arrangement of group.arrangements) {
+      if (arrangement.policyId !== undefined) groupPolicies.add(arrangement.policyId);
+      if (arrangement.calendarId !== undefined) groupCalendars.add(arrangement.calendarId);
+    }
+    for (const id of groupPolicies) {
+      const policy = policies.get(id);
+      if (policy) reference('policies', policy, group);
+    }
+    for (const id of groupCalendars) {
+      const calendar = calendars.get(id);
+      if (calendar) reference('calendars', calendar, group);
+    }
+    if (perEngagement)
+      group.inputs.sort((a, b) => compareText(a.table, b.table) || compareText(a.id, b.id));
     group.arrangements.sort(
       (a, b) => compareText(a.effectiveFrom, b.effectiveFrom) || compareText(a.id, b.id),
     );

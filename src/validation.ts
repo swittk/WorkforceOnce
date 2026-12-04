@@ -159,7 +159,8 @@ export function validateEntity<K extends Table>(table: K, entity: Tables[K]): vo
           'INVALID_RECORD',
           'An unfinished break belongs to an open record.',
         );
-      if (row.rosterDate) assertDate(row.rosterDate);
+      if (row.rosterDate !== undefined) assertDate(row.rosterDate);
+      if (row.timeZone !== undefined) timezone(row.timeZone);
       break;
     }
     case 'events': {

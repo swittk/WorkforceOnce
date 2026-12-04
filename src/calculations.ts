@@ -4,16 +4,12 @@ import type { Entity, WorkCalculation, WorkFacts, WorkQuery } from './model.js';
 import type { Session, Runner } from './session.js';
 import { addLocalDays, localDateAt } from './time.js';
 import { assertInterval, assertText } from './validation.js';
-function merge<T extends Entity>(first: readonly T[], second: readonly T[]): T[] {
+function merge<T extends Entity>(...groups: readonly (readonly T[])[]): T[] {
   const rows = new Map<string, T>();
-  for (const row of first) rows.set(row.id, row);
-  for (const row of second) rows.set(row.id, row);
+  for (const group of groups) for (const row of group) rows.set(row.id, row);
   return [...rows.values()];
 }
-export async function calculateFromStore(
-  session: Session,
-  query: WorkQuery,
-): Promise<WorkCalculation> {
+export async function loadWork(session: Session, query: WorkQuery) {
   assertInterval(query);
   for (const id of query.personIds) assertText(id, 'personId');
   const selector = { personIds: query.personIds, engagementIds: query.engagementIds };
@@ -21,35 +17,43 @@ export async function calculateFromStore(
   const policyIds = new Set<string>();
   const calendarIds = new Set<string>();
   for (const row of arrangements) {
-    policyIds.add(row.policyId);
-    calendarIds.add(row.calendarId);
+    if (row.policyId !== undefined) policyIds.add(row.policyId);
+    if (row.calendarId !== undefined) calendarIds.add(row.calendarId);
   }
-  const policies = await session.find('policies', { ids: [...policyIds] });
-  const calendars = await session.find('calendars', { ids: [...calendarIds] });
+  const { policies, calendars } = await session.findBatch({
+    policies: { table: 'policies', ids: [...policyIds] },
+    calendars: { table: 'calendars', ids: [...calendarIds] },
+  } as const);
   const plan = prepareAccountingContext({ query, arrangements, policies });
   const context = plan.window;
   const exceptions = await session.find('exceptions', { ...selector, overlap: context });
   const complete = assignmentContext(plan, exceptions);
-  const physicalAssignments = await session.find('assignments', { ...selector, overlap: complete });
-  // Include roster-date attribution even when a segment starts on a later physical day.
-  // One UTC day either side covers every IANA local date; the engine applies exact zones.
-  const rosterAssignments = await session.find('assignments', {
-    ...selector,
-    rosterDateRange: {
-      startDate: addLocalDays(localDateAt(query.startMs, 'UTC'), -1),
-      endDate: addLocalDays(localDateAt(query.endMs - 1, 'UTC'), 2),
-    },
-  });
+  // Roster dates can differ from physical dates; fetch both bounded selectors.
+  const rosterDateRange = {
+    startDate: addLocalDays(localDateAt(query.startMs, 'UTC'), -1),
+    endDate: addLocalDays(localDateAt(query.endMs - 1, 'UTC'), 2),
+  };
+  const {
+    physicalAssignments,
+    rosterAssignments,
+    physicalRecords,
+    rosterRecords,
+    eventsInContext,
+  } = await session.findBatch({
+    physicalAssignments: { table: 'assignments', ...selector, overlap: complete },
+    rosterAssignments: { table: 'assignments', ...selector, rosterDateRange },
+    physicalRecords: { table: 'records', ...selector, overlap: context },
+    rosterRecords: { table: 'records', ...selector, rosterDateRange },
+    eventsInContext: { table: 'events', ...selector, overlap: context },
+  } as const);
   const assignments = merge(physicalAssignments, rosterAssignments);
-  const physicalRecords = await session.find('records', { ...selector, overlap: context });
-  const eventsInContext = await session.find('events', { ...selector, overlap: context });
   const contextEventIds: string[] = [];
   for (const event of eventsInContext) contextEventIds.push(event.id);
   const eventOwners = await session.find('records', {
     eventIds: contextEventIds,
     ...selector,
   });
-  const records = merge(physicalRecords, eventOwners);
+  const records = merge(physicalRecords, rosterRecords, eventOwners);
   const eventIds = new Set<string>();
   for (const record of records) for (const id of record.evidence.eventIds ?? []) eventIds.add(id);
   const linkedEvents = await session.find('events', { ...selector, ids: [...eventIds] });
@@ -66,7 +70,15 @@ export async function calculateFromStore(
     records,
     exceptions,
   };
-  return calculatePreparedWork(facts, plan, complete);
+  return { facts, plan, complete };
+}
+export async function calculateFromStore(
+  session: Session,
+  query: WorkQuery,
+  entries = true,
+): Promise<WorkCalculation> {
+  const { facts, plan, complete } = await loadWork(session, query);
+  return calculatePreparedWork(facts, plan, complete, entries);
 }
 export function timeResource(runner: Runner) {
   return {
@@ -74,7 +86,7 @@ export function timeResource(runner: Runner) {
       return calculateFromStore(runner.session(), query);
     },
     async summarize(query: WorkQuery) {
-      return (await calculateFromStore(runner.session(), query)).summaries;
+      return (await calculateFromStore(runner.session(), query, false)).summaries;
     },
     async entries(query: WorkQuery) {
       return (await calculateFromStore(runner.session(), query)).entries;

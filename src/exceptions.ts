@@ -3,7 +3,21 @@ import type { CommandContext, CreateInput, WorkException } from './model.js';
 import { readers, insert } from './resources.js';
 import { dataOf, type Runner } from './session.js';
 import { assertText } from './validation.js';
-export type ExceptionInput = Omit<CreateInput<WorkException>, 'state'>;
+import { resolveSubject } from './subject.js';
+export type ExceptionInput = Omit<
+  CreateInput<WorkException>,
+  'state' | 'engagementId' | 'period' | 'paid' | 'code'
+> & {
+  readonly engagementId?: string;
+  readonly code?: string;
+  readonly paid?: boolean;
+  readonly state?: 'requested' | 'approved';
+  readonly period:
+    | Extract<WorkException['period'], { kind: 'interval' }>
+    | (Omit<Extract<WorkException['period'], { kind: 'dates' }>, 'timeZone'> & {
+        readonly timeZone?: string;
+      });
+};
 export function exceptionResource(runner: Runner) {
   function transition(
     operation: string,
@@ -38,12 +52,29 @@ export function exceptionResource(runner: Runner) {
     ...readers(runner, 'exceptions'),
     record(input: CommandContext & ExceptionInput) {
       const { commandId, actorId, ...value } = input;
-      return runner.run('exceptions.record', input, (session) =>
-        insert(session, 'exceptions', {
+      return runner.run('exceptions.record', input, async (session) => {
+        const period = value.period;
+        const owner = await resolveSubject(
+          session,
+          {
+            personId: value.personId,
+            engagementId: value.engagementId,
+            timeZone:
+              period.kind === 'dates'
+                ? period.timeZone
+                : (session.options.defaultTimeZone ?? 'UTC'),
+          },
+          period.kind === 'dates' ? period.startDate : period.startMs,
+        );
+        return insert(session, 'exceptions', {
           ...value,
-          state: value.type === 'leave' ? 'requested' : 'approved',
-        }),
-      );
+          engagementId: owner.engagementId,
+          period: period.kind === 'dates' ? { ...period, timeZone: owner.timeZone } : period,
+          code: value.code ?? value.type,
+          paid: value.paid ?? false,
+          state: value.state ?? (value.type === 'leave' ? 'requested' : 'approved'),
+        });
+      });
     },
     approve(
       input: CommandContext & {

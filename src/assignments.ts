@@ -1,26 +1,91 @@
 import { WorkforceError } from './errors.js';
-import type { BreakInterval, CommandContext, CreateInput, WorkAssignment } from './model.js';
+import type {
+  BreakInterval,
+  CommandContext,
+  CreateInput,
+  LocalDate,
+  WorkAssignment,
+} from './model.js';
 import { readers, insert } from './resources.js';
-import { dataOf, type Runner } from './session.js';
+import { dataOf, type Runner, type Session } from './session.js';
 import { assertText } from './validation.js';
+import { assertInterval } from './intervals.js';
+import { arrangementIndex, resolveSubject, type ArrangementIndex } from './subject.js';
+import { localDateAt, addLocalDays, daysBetween } from './time.js';
+import { resolveWorkSegment } from './planning.js';
 
 export type AssignmentInput = Omit<
   CreateInput<WorkAssignment>,
-  'kind' | 'breaks' | 'classificationCodes' | 'state'
+  'kind' | 'breaks' | 'classificationCodes' | 'state' | 'engagementId' | 'timeZone' | 'rosterDate'
 > & {
+  readonly engagementId?: string;
+  readonly timeZone?: string;
+  readonly rosterDate?: LocalDate;
   readonly kind?: WorkAssignment['kind'];
   readonly breaks?: readonly BreakInterval[];
   readonly classificationCodes?: readonly string[];
   readonly state?: 'draft' | 'published';
 };
-function assignment(input: AssignmentInput): CreateInput<WorkAssignment> {
+async function assignment(
+  session: Session,
+  input: AssignmentInput,
+  index?: ArrangementIndex,
+): Promise<CreateInput<WorkAssignment>> {
+  assertInterval(input);
+  const owner = await resolveSubject(session, input, input.startMs, index);
+  const activity =
+    input.activityId === undefined ? undefined : await session.get('activities', input.activityId);
   return {
     ...input,
-    kind: input.kind ?? 'active',
+    ...owner,
+    rosterDate: input.rosterDate ?? localDateAt(input.startMs, owner.timeZone),
+    kind: input.kind ?? activity?.kind ?? 'active',
     breaks: input.breaks ?? [],
-    classificationCodes: input.classificationCodes ?? [],
-    state: input.state ?? 'draft',
+    classificationCodes: input.classificationCodes ?? activity?.classificationCodes ?? [],
+    state: input.state ?? session.options.defaultAssignmentState ?? 'draft',
   };
+}
+export type ActivityAssignmentInput = Omit<
+  AssignmentInput,
+  | 'id'
+  | 'startMs'
+  | 'endMs'
+  | 'rosterDate'
+  | 'activityId'
+  | 'breaks'
+  | 'kind'
+  | 'patternId'
+  | 'occurrenceKey'
+  | 'dutyId'
+  | 'source'
+> & {
+  /** Root identity for this occurrence; defaults to the stable command identity. */
+  readonly id?: string;
+  readonly activityId: string;
+  readonly date: LocalDate;
+  readonly disambiguation?: 'reject' | 'earlier' | 'later';
+};
+function movedRosterDate(old: WorkAssignment, startMs: number, timeZone: string): LocalDate {
+  const from = localDateAt(old.startMs, old.timeZone);
+  const to = localDateAt(startMs, timeZone);
+  return addLocalDays(old.rosterDate, daysBetween(from, to));
+}
+async function publishAssignment(
+  session: Session,
+  input: { readonly id: string; readonly expectedRevision: number },
+) {
+  const old = await session.get('assignments', input.id);
+  editable(old);
+  if (old.revision !== input.expectedRevision)
+    throw new WorkforceError(
+      'REVISION_CONFLICT',
+      'Expected revision does not match current record.',
+    );
+  if (old.state === 'published') return old;
+  return session.revise('assignments', old, input.expectedRevision, {
+    ...dataOf(old),
+    state: 'published',
+  });
 }
 /** Move existing planned breaks by the same physical offset as the assignment. */
 function shiftedBreaks(breaks: readonly BreakInterval[], delta: number): BreakInterval[] {
@@ -39,31 +104,92 @@ export function assignmentResource(runner: Runner) {
     ...readers(runner, 'assignments'),
     create(input: CommandContext & AssignmentInput) {
       const { commandId, actorId, ...value } = input;
-      return runner.run('assignments.create', input, (session) =>
-        insert(session, 'assignments', assignment(value)),
+      return runner.run('assignments.create', input, async (session) =>
+        insert(session, 'assignments', await assignment(session, value)),
       );
     },
     createMany(input: CommandContext & { readonly values: readonly AssignmentInput[] }) {
       return runner.run('assignments.createMany', input, async (session) => {
+        const people = new Set<string>(),
+          ids = new Set<string>(),
+          activityIds = new Set<string>();
+        for (const value of input.values) {
+          ids.add(value.id);
+          if (value.engagementId === undefined || value.timeZone === undefined)
+            people.add(value.personId);
+          if (value.activityId !== undefined) activityIds.add(value.activityId);
+        }
+        const index = await arrangementIndex(session, people);
+        await session.prefetch('assignments', ids);
+        await session.prefetch('activities', activityIds);
         const result: WorkAssignment[] = [];
         for (const value of input.values)
-          result.push(await insert(session, 'assignments', assignment(value)));
+          result.push(
+            await insert(session, 'assignments', await assignment(session, value, index)),
+          );
+        return result;
+      });
+    },
+    createFromActivity(input: CommandContext & ActivityAssignmentInput) {
+      return runner.run('assignments.createFromActivity', input, async (session) => {
+        const activity = await session.get('activities', input.activityId);
+        if (!activity.defaultSegments?.length)
+          throw new WorkforceError(
+            'INVALID_RECORD',
+            'Activity has no default timing; create an assignment with explicit times.',
+          );
+        const owner = await resolveSubject(session, input, input.date);
+        const root = input.id ?? JSON.stringify(['activity', input.commandId]);
+        const dutyId = JSON.stringify(['activity', root]);
+        const ids: string[] = [];
+        for (let i = 0; i < activity.defaultSegments.length; i++)
+          ids.push(activity.defaultSegments.length === 1 ? root : JSON.stringify([root, i]));
+        await session.prefetch('assignments', ids);
+        const result: WorkAssignment[] = [];
+        for (let i = 0; i < activity.defaultSegments.length; i++) {
+          const resolved = resolveWorkSegment(
+            { timeZone: owner.timeZone, disambiguation: input.disambiguation ?? 'reject' },
+            input.date,
+            activity.defaultSegments[i]!,
+          )!;
+          result.push(
+            await insert(session, 'assignments', {
+              ...owner,
+              ...resolved,
+              id: ids[i]!,
+              dutyId,
+              activityId: activity.id,
+              locationId: input.locationId,
+              rosterDate: input.date,
+              classificationCodes: input.classificationCodes ?? activity.classificationCodes,
+              state: input.state ?? session.options.defaultAssignmentState ?? 'draft',
+            }),
+          );
+        }
         return result;
       });
     },
     publish(input: CommandContext & { readonly id: string; readonly expectedRevision: number }) {
-      return runner.run('assignments.publish', input, async (session) => {
-        const old = await session.get('assignments', input.id);
-        editable(old);
-        if (old.state !== 'draft')
-          throw new WorkforceError(
-            'INVALID_TRANSITION',
-            'Only draft assignments can be published.',
-          );
-        return session.revise('assignments', old, input.expectedRevision, {
-          ...dataOf(old),
-          state: 'published',
-        });
+      return runner.run('assignments.publish', input, (session) =>
+        publishAssignment(session, input),
+      );
+    },
+    publishMany(
+      input: CommandContext & {
+        readonly values: readonly { readonly id: string; readonly expectedRevision: number }[];
+      },
+    ) {
+      return runner.run('assignments.publishMany', input, async (session) => {
+        const ids = new Set<string>();
+        for (const value of input.values) {
+          if (ids.has(value.id))
+            throw new WorkforceError('INVALID_RECORD', 'Duplicate assignment in publication.');
+          ids.add(value.id);
+        }
+        await session.prefetch('assignments', ids);
+        const result: WorkAssignment[] = [];
+        for (const value of input.values) result.push(await publishAssignment(session, value));
+        return result;
       });
     },
     reschedule(
@@ -72,7 +198,8 @@ export function assignmentResource(runner: Runner) {
         readonly expectedRevision: number;
         readonly startMs: number;
         readonly endMs: number;
-        readonly rosterDate: string;
+        readonly rosterDate?: LocalDate;
+        readonly timeZone?: string;
         readonly breaks?: readonly BreakInterval[];
         readonly reason: string;
       },
@@ -84,13 +211,17 @@ export function assignmentResource(runner: Runner) {
           assertText(input.reason, 'reason');
           const old = await session.get('assignments', input.id);
           editable(old);
+          assertInterval(input);
           const delta = input.startMs - old.startMs;
           const breaks = input.breaks ?? shiftedBreaks(old.breaks, delta);
           return session.revise('assignments', old, input.expectedRevision, {
             ...dataOf(old),
             startMs: input.startMs,
             endMs: input.endMs,
-            rosterDate: input.rosterDate,
+            rosterDate:
+              input.rosterDate ??
+              movedRosterDate(old, input.startMs, input.timeZone ?? old.timeZone),
+            timeZone: input.timeZone ?? old.timeZone,
             breaks,
           });
         },
@@ -126,7 +257,8 @@ export function assignmentResource(runner: Runner) {
         readonly id: string;
         readonly startMs: number;
         readonly endMs: number;
-        readonly rosterDate: string;
+        readonly rosterDate?: LocalDate;
+        readonly timeZone?: string;
         readonly personId?: string;
         readonly engagementId?: string;
         readonly breaks?: readonly BreakInterval[];
@@ -135,16 +267,33 @@ export function assignmentResource(runner: Runner) {
       return runner.run('assignments.copy', input, async (session) => {
         const source = await session.get('assignments', input.sourceId);
         editable(source);
+        assertInterval(input);
         const delta = input.startMs - source.startMs;
-        const { source: externalSource, patternId, occurrenceKey, ...data } = dataOf(source);
+        const personId = input.personId ?? source.personId;
+        const samePerson = personId === source.personId;
+        const owner = await resolveSubject(
+          session,
+          {
+            personId,
+            engagementId: input.engagementId ?? (samePerson ? source.engagementId : undefined),
+            timeZone: input.timeZone ?? (samePerson ? source.timeZone : undefined),
+          },
+          input.startMs,
+        );
+        const {
+          source: externalSource,
+          patternId,
+          occurrenceKey,
+          dutyId,
+          ...data
+        } = dataOf(source);
         return insert(session, 'assignments', {
           ...data,
+          ...owner,
           id: input.id,
-          personId: input.personId ?? source.personId,
-          engagementId: input.engagementId ?? source.engagementId,
           startMs: input.startMs,
           endMs: input.endMs,
-          rosterDate: input.rosterDate,
+          rosterDate: input.rosterDate ?? movedRosterDate(source, input.startMs, owner.timeZone),
           state: 'draft',
           breaks: input.breaks ?? shiftedBreaks(source.breaks, delta),
         });

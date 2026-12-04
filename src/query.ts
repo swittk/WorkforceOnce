@@ -1,0 +1,126 @@
+import type {
+  InputReference,
+  Interval,
+  WorkAssignment,
+  WorkEntry,
+  WorkException,
+  WorkIssue,
+  WorkQuery,
+  WorkRecord,
+  WorkSummary,
+} from './model.js';
+import type { StoreQuery } from './storage.js';
+import type { Runner } from './session.js';
+import { loadWork } from './calculations.js';
+import { calculatePreparedWork } from './accounting.js';
+import { prepareSelector } from './store-selectors.js';
+import { assertInterval, assertText } from './validation.js';
+
+export type QueryInclude =
+  | 'assignments'
+  | 'attendance'
+  | 'exceptions'
+  | 'entries'
+  | 'summaries'
+  | 'issues';
+export interface WorkforceQuery extends WorkQuery {
+  readonly include?: readonly QueryInclude[];
+  /** Raw view selectors only; accounting always sees complete selected engagements. */
+  readonly raw?: {
+    readonly activityIds?: readonly string[];
+    readonly locationIds?: readonly string[];
+    readonly assignmentStates?: readonly WorkAssignment['state'][];
+    readonly attendanceStates?: readonly WorkRecord['state'][];
+    readonly exceptionStates?: readonly WorkException['state'][];
+  };
+}
+export interface WorkforceQueryResult {
+  readonly snapshotToken: string;
+  readonly assignments?: readonly WorkAssignment[];
+  readonly attendance?: readonly WorkRecord[];
+  readonly exceptions?: readonly WorkException[];
+  readonly entries?: readonly WorkEntry[];
+  readonly summaries?: readonly WorkSummary[];
+  readonly issues?: readonly WorkIssue[];
+  readonly context?: Interval;
+  readonly inputs?: readonly InputReference[];
+}
+function selectRows<T extends WorkAssignment | WorkRecord | WorkException>(
+  rows: readonly T[],
+  query: StoreQuery,
+): T[] {
+  const matches = prepareSelector(query).matches;
+  const output: T[] = [];
+  for (const row of rows) if (matches(row)) output.push(row);
+  output.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return output;
+}
+export function queryResource(runner: Runner) {
+  return async (input: WorkforceQuery): Promise<WorkforceQueryResult> => {
+    const query: WorkQuery = {
+      startMs: input.startMs,
+      endMs: input.endMs,
+      personIds: input.personIds,
+      engagementIds: input.engagementIds,
+    };
+    assertInterval(query);
+    for (const id of query.personIds) assertText(id, 'personId');
+    const include = new Set<QueryInclude>(
+      input.include ?? ['assignments', 'attendance', 'exceptions', 'summaries', 'issues'],
+    );
+    const session = runner.session();
+    const common = {
+      personIds: query.personIds,
+      engagementIds: query.engagementIds,
+      overlap: { startMs: query.startMs, endMs: query.endMs },
+    };
+    const dimensions = { activityIds: input.raw?.activityIds, locationIds: input.raw?.locationIds };
+    const assignmentQuery = {
+      table: 'assignments',
+      ...common,
+      ...dimensions,
+      states: input.raw?.assignmentStates,
+    } as const;
+    const recordQuery = {
+      table: 'records',
+      ...common,
+      ...dimensions,
+      states: input.raw?.attendanceStates,
+    } as const;
+    const exceptionQuery = {
+      table: 'exceptions',
+      ...common,
+      states: input.raw?.exceptionStates,
+    } as const;
+    const output: { -readonly [K in keyof WorkforceQueryResult]: WorkforceQueryResult[K] } = {
+      snapshotToken: '',
+    };
+    if (include.has('entries') || include.has('summaries') || include.has('issues')) {
+      const { facts, plan, complete } = await loadWork(session, query);
+      const calculation = calculatePreparedWork(facts, plan, complete, include.has('entries'));
+      if (include.has('assignments'))
+        output.assignments = selectRows(facts.assignments, assignmentQuery);
+      if (include.has('attendance')) output.attendance = selectRows(facts.records, recordQuery);
+      if (include.has('exceptions'))
+        output.exceptions = selectRows(facts.exceptions, exceptionQuery);
+      if (include.has('entries')) output.entries = calculation.entries;
+      if (include.has('summaries')) output.summaries = calculation.summaries;
+      if (include.has('issues')) output.issues = calculation.issues;
+      output.context = calculation.context;
+      output.inputs = calculation.inputs;
+    } else {
+      const reads: Record<string, StoreQuery> = Object.create(null);
+      if (include.has('assignments')) reads.assignments = assignmentQuery;
+      if (include.has('attendance')) reads.attendance = recordQuery;
+      if (include.has('exceptions')) reads.exceptions = exceptionQuery;
+      const rows = await session.findBatch(reads);
+      if (include.has('assignments')) output.assignments = rows.assignments as WorkAssignment[];
+      if (include.has('attendance')) output.attendance = rows.attendance as WorkRecord[];
+      if (include.has('exceptions')) output.exceptions = rows.exceptions as WorkException[];
+    }
+    output.snapshotToken =
+      session.snapshot ??
+      (await runner.options.store.read(runner.options.scopeId, {})).snapshotToken;
+    return output;
+  };
+}

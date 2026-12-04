@@ -1,4 +1,5 @@
 import type {
+  BreakInterval,
   CreateInput,
   DayKind,
   Interval,
@@ -122,10 +123,10 @@ export function validatePattern(pattern: WorkPattern): void {
 }
 
 function resolveSegmentInterval(
-  pattern: WorkPattern,
+  pattern: Pick<WorkPattern, 'timeZone' | 'disambiguation'>,
   rosterDate: LocalDate,
   segment: LocalSegment,
-  window: Interval,
+  window?: Interval,
 ): Interval | undefined {
   const start = {
     date: addLocalDays(rosterDate, segment.startDayOffset),
@@ -144,7 +145,8 @@ function resolveSegmentInterval(
       endMs: resolveLocalDateTime({ ...end, disambiguation: pattern.disambiguation }),
     };
   } catch (error) {
-    if (!(error instanceof WorkforceError) || error.code !== 'AMBIGUOUS_TIME') throw error;
+    if (!window || !(error instanceof WorkforceError) || error.code !== 'AMBIGUOUS_TIME')
+      throw error;
     // A broad roster-date lookup can touch an ambiguous occurrence outside the query.
     // Reject it only if one of its possible physical intervals can reach the query.
     const possible = {
@@ -157,12 +159,57 @@ function resolveSegmentInterval(
   // Gap choices can invert or collapse a neighboring occurrence. Its endpoint
   // span must reach this query before that occurrence can invalidate expansion.
   if (
-    Math.max(interval.startMs, interval.endMs) <= window.startMs ||
-    Math.min(interval.startMs, interval.endMs) >= window.endMs
+    window &&
+    (Math.max(interval.startMs, interval.endMs) <= window.startMs ||
+      Math.min(interval.startMs, interval.endMs) >= window.endMs)
   )
     return undefined;
   assertInterval(interval);
   return interval;
+}
+
+/** Resolve authored segment and its breaks without changing physical duration. */
+export function resolveWorkSegment(
+  settings: Pick<WorkPattern, 'timeZone' | 'disambiguation'>,
+  date: LocalDate,
+  segment: LocalSegment,
+  window?: Interval,
+):
+  | (Interval & { readonly kind: LocalSegment['kind']; readonly breaks: readonly BreakInterval[] })
+  | undefined {
+  const interval = resolveSegmentInterval(settings, date, segment, window);
+  if (!interval) return undefined;
+  const breaks: { startMs: number; endMs: number; paid: boolean }[] = [];
+  for (const item of segment.breaks ?? []) {
+    const result = {
+      startMs: resolveLocalDateTime({
+        date: addLocalDays(date, item.startDayOffset),
+        minute: item.startMinute,
+        timeZone: settings.timeZone,
+        disambiguation: settings.disambiguation,
+      }),
+      endMs: resolveLocalDateTime({
+        date: addLocalDays(date, item.endDayOffset),
+        minute: item.endMinute,
+        timeZone: settings.timeZone,
+        disambiguation: settings.disambiguation,
+      }),
+      paid: item.paid,
+    };
+    assertInterval(result);
+    if (result.startMs < interval.startMs || result.endMs > interval.endMs)
+      throw new WorkforceError(
+        'INVALID_RECORD',
+        'A resolved break must remain inside its assignment.',
+      );
+    breaks.push(result);
+  }
+  breaks.sort((a, b) => a.startMs - b.startMs);
+  for (let b = 1; b < breaks.length; b++) {
+    if (breaks[b]!.startMs < breaks[b - 1]!.endMs)
+      throw new WorkforceError('INVALID_RECORD', 'Resolved breaks must not overlap.');
+  }
+  return { ...interval, kind: segment.kind, breaks };
 }
 
 /**
@@ -203,38 +250,8 @@ export function expandWorkPattern(
     if (segments === null) continue;
     for (let index = 0; index < segments.length; index++) {
       const segment = segments[index]!;
-      const interval = resolveSegmentInterval(pattern, date, segment, window);
-      if (!interval) continue;
-      const breaks: { startMs: number; endMs: number; paid: boolean }[] = [];
-      for (const item of segment.breaks ?? []) {
-        const result = {
-          startMs: resolveLocalDateTime({
-            date: addLocalDays(date, item.startDayOffset),
-            minute: item.startMinute,
-            timeZone: pattern.timeZone,
-            disambiguation: pattern.disambiguation,
-          }),
-          endMs: resolveLocalDateTime({
-            date: addLocalDays(date, item.endDayOffset),
-            minute: item.endMinute,
-            timeZone: pattern.timeZone,
-            disambiguation: pattern.disambiguation,
-          }),
-          paid: item.paid,
-        };
-        assertInterval(result);
-        if (result.startMs < interval.startMs || result.endMs > interval.endMs)
-          throw new WorkforceError(
-            'INVALID_RECORD',
-            'A resolved break must remain inside its assignment.',
-          );
-        breaks.push(result);
-      }
-      breaks.sort((a, b) => a.startMs - b.startMs);
-      for (let b = 1; b < breaks.length; b++) {
-        if (breaks[b]!.startMs < breaks[b - 1]!.endMs)
-          throw new WorkforceError('INVALID_RECORD', 'Resolved breaks must not overlap.');
-      }
+      const resolved = resolveWorkSegment(pattern, date, segment, window);
+      if (!resolved) continue;
       const occurrenceKey = `pattern:${encodeURIComponent(pattern.id)}:${date}:${index}`;
       assignments.push({
         id: occurrenceKey,
@@ -246,9 +263,8 @@ export function expandWorkPattern(
         ...(pattern.locationId === undefined ? {} : { locationId: pattern.locationId }),
         rosterDate: date,
         timeZone: pattern.timeZone,
-        kind: segment.kind,
-        ...interval,
-        breaks,
+        ...resolved,
+        dutyId: JSON.stringify(['pattern', pattern.id, date]),
         classificationCodes: pattern.classificationCodes,
         state,
       });

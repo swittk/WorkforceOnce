@@ -27,7 +27,7 @@ export interface CalendarSegment extends Interval {
   readonly arrangement?: WorkArrangement;
   readonly policy?: WorkTimePolicy;
   readonly localDate: LocalDate;
-  readonly dayKind: DayKind;
+  readonly dayKind: DayKind | null;
   readonly codes: readonly string[];
   readonly problems: readonly string[];
   readonly weekKey?: string;
@@ -37,7 +37,7 @@ interface DayFragment extends Interval {
   readonly policy?: WorkTimePolicy;
   readonly calendar?: WorkCalendar;
   readonly localDate: LocalDate;
-  readonly dayKind: DayKind;
+  readonly dayKind: DayKind | null;
 }
 interface CalendarEvent {
   readonly time: number;
@@ -155,6 +155,18 @@ export class CalendarIndex {
   }
 }
 
+function commonWorkZone(group: FactGroup): string {
+  let zone: string | undefined;
+  for (const rows of [group.arrangements, group.assignments, group.records]) {
+    for (const row of rows) {
+      if (row.timeZone === undefined) continue;
+      if (zone !== undefined && zone !== row.timeZone) return 'UTC';
+      zone = row.timeZone;
+    }
+  }
+  return zone ?? 'UTC';
+}
+
 export function buildCalendar(
   group: FactGroup,
   context: Interval,
@@ -164,9 +176,10 @@ export function buildCalendar(
     { time: context.startMs, add: false },
     { time: context.endMs, add: false },
   ];
-  // UTC is an explicitly provisional date label when no arrangement exists.
-  for (let date = localDateAt(context.startMs, 'UTC'); ; date = addLocalDays(date, 1)) {
-    const day = index.day(date, 'UTC');
+  // Use a consistent authored zone for provisional labels; otherwise use UTC.
+  const fallbackZone = commonWorkZone(group);
+  for (let date = localDateAt(context.startMs, fallbackZone); ; date = addLocalDays(date, 1)) {
+    const day = index.day(date, fallbackZone);
     if (day.startMs >= context.endMs) break;
     if (day.endMs > context.startMs && day.endMs < context.endMs)
       events.push({ time: day.endMs, add: false });
@@ -174,8 +187,12 @@ export function buildCalendar(
   for (const arrangement of group.arrangements) {
     const relevant = overlap(arrangementRange(arrangement), context);
     if (!relevant) continue;
-    const policy = index.policies.get(arrangement.policyId);
-    const calendar = index.calendars.get(arrangement.calendarId);
+    const policy =
+      arrangement.policyId === undefined ? undefined : index.policies.get(arrangement.policyId);
+    const calendar =
+      arrangement.calendarId === undefined
+        ? undefined
+        : index.calendars.get(arrangement.calendarId);
     index.check(policy, calendar);
     for (
       let date = localDateAt(relevant.startMs, arrangement.timeZone);
@@ -192,7 +209,7 @@ export function buildCalendar(
         policy,
         calendar,
         localDate: date,
-        dayKind: calendar?.overrides[date]?.kind ?? calendar?.week[weekday(date)] ?? 'workday',
+        dayKind: calendar?.overrides[date]?.kind ?? calendar?.week[weekday(date)] ?? null,
       };
       events.push(
         { time: physical.startMs, fragment, add: true },
@@ -227,13 +244,17 @@ export function buildCalendar(
     }
     const arrangement = chosen?.arrangement;
     const policy = chosen?.policy;
-    const localDate = chosen?.localDate ?? localDateAt(startMs, 'UTC');
-    const dayKind = chosen?.dayKind ?? 'workday';
+    const localDate = chosen?.localDate ?? localDateAt(startMs, fallbackZone);
+    const dayKind = chosen?.dayKind ?? null;
     const problems: string[] = [];
     if (!arrangement) problems.push('missing-arrangement');
     if (active.size > 1) problems.push('overlapping-arrangements');
-    if (arrangement && !policy) problems.push('missing-policy');
-    if (arrangement && !chosen?.calendar) problems.push('missing-calendar');
+    if (arrangement && !policy)
+      problems.push(arrangement.policyId === undefined ? 'unconfigured-policy' : 'missing-policy');
+    if (arrangement && !chosen?.calendar)
+      problems.push(
+        arrangement.calendarId === undefined ? 'unconfigured-calendar' : 'missing-calendar',
+      );
     const minute =
       arrangement && policy?.windows.length
         ? localDateTimeAt(startMs, arrangement.timeZone).minute
@@ -241,7 +262,7 @@ export function buildCalendar(
     const codes: string[] = [];
     if (policy) {
       for (const window of policy.windows) {
-        if (window.dayKinds && !window.dayKinds.includes(dayKind)) continue;
+        if (window.dayKinds && (dayKind === null || !window.dayKinds.includes(dayKind))) continue;
         if (
           window.startMinute < window.endMinute
             ? minute >= window.startMinute && minute < window.endMinute

@@ -13,6 +13,7 @@ import { assertInterval, overlaps, subtractIntervals } from './intervals.js';
 import {
   arrangementRange,
   collectGroups,
+  recordAttributedTo,
   compareText,
   prepareAccountingContext,
   assignmentContext,
@@ -26,6 +27,7 @@ import { intersectSortedIntervals, overlap, sweepTime } from './accounting-sweep
 import type { TimeSpan } from './accounting-sweep.js';
 import {
   addEntry,
+  addSliceSummary,
   emptySummary,
   makeEntry,
   normalizeIssues,
@@ -37,7 +39,9 @@ export { requiredContext, calculationInputKey } from './accounting-context.js';
 const MINUTE_MS = 60_000;
 const problemMessages: Readonly<Record<string, string>> = {
   'missing-arrangement':
-    'Work has no effective arrangement; dates use provisional UTC labels and thresholds are unresolved.',
+    'Work has no effective arrangement; dates are provisional and time is unclassified.',
+  'unconfigured-policy': 'No time policy has been configured; worked time is unclassified.',
+  'unconfigured-calendar': 'No calendar has been configured; day classification is unknown.',
   'overlapping-arrangements': 'Multiple arrangements apply to this physical interval.',
   'missing-policy': 'The effective arrangement references a missing time policy.',
   'missing-calendar':
@@ -119,8 +123,9 @@ function calculateGroup(
   query: WorkQuery,
   context: Interval,
   calendars: CalendarIndex,
+  includeEntries = true,
 ): {
-  readonly entries: readonly WorkEntry[];
+  readonly entries: WorkEntry[];
   readonly summary: WorkSummary;
   readonly issues: readonly WorkIssue[];
 } {
@@ -146,10 +151,58 @@ function calculateGroup(
   }
   if (consistentWeeklyExpectation && expectedWeeklyMinutes !== undefined)
     summary.expectedWeeklyMinutes = expectedWeeklyMinutes;
+  const plannedDuties = new Set<string>(),
+    plannedActivities = new Set<string>();
   for (const assignment of group.assignments) {
-    if (overlaps(calendars.day(assignment.rosterDate, assignment.timeZone), query))
-      summary.assignmentCount++;
+    if (!overlaps(calendars.day(assignment.rosterDate, assignment.timeZone), query)) continue;
+    summary.assignmentCount++;
+    const key =
+      assignment.dutyId === undefined
+        ? JSON.stringify(['assignment', assignment.id])
+        : JSON.stringify(['duty', assignment.dutyId]);
+    plannedDuties.add(key);
+    if (assignment.activityId !== undefined) {
+      const dimension = JSON.stringify([key, assignment.activityId]);
+      if (!plannedActivities.has(dimension)) {
+        plannedActivities.add(dimension);
+        summary.plannedDutiesByActivity[assignment.activityId] =
+          (summary.plannedDutiesByActivity[assignment.activityId] ?? 0) + 1;
+      }
+    }
   }
+  summary.plannedDutyCount = plannedDuties.size;
+  const workedDuties = new Set<string>(),
+    workedActivities = new Set<string>();
+  const day = (date: string, zone: string) => calendars.day(date, zone);
+  for (const record of group.records) {
+    if (
+      record.state !== 'current' ||
+      record.kind !== 'active' ||
+      record.endMs === null ||
+      record.pendingBreak
+    )
+      continue;
+    if (!recordAttributedTo(record, query, day)) continue;
+    let worked = record.endMs - record.startMs;
+    for (const pause of record.breaks) worked -= pause.endMs - pause.startMs;
+    if (worked <= 0) continue;
+    const key =
+      record.dutyId !== undefined
+        ? JSON.stringify(['duty', record.dutyId])
+        : record.assignmentId !== undefined
+          ? JSON.stringify(['assignment', record.assignmentId])
+          : JSON.stringify(['record', record.id]);
+    workedDuties.add(key);
+    if (record.activityId !== undefined) {
+      const dimension = JSON.stringify([key, record.activityId]);
+      if (!workedActivities.has(dimension)) {
+        workedActivities.add(dimension);
+        summary.workedDutiesByActivity[record.activityId] =
+          (summary.workedDutiesByActivity[record.activityId] ?? 0) + 1;
+      }
+    }
+  }
+  summary.workedDutyCount = workedDuties.size;
 
   const issue = (
     code: string,
@@ -178,9 +231,11 @@ function calculateGroup(
   ): void => {
     const clipped = overlap(interval, query);
     if (!clipped) return;
-    const entry = makeEntry(group, clipped, metadata, spans, kind, timeClass, paid, credited);
-    entries.push(entry);
-    addEntry(summary, entry);
+    if (includeEntries) {
+      const entry = makeEntry(group, clipped, metadata, spans, kind, timeClass, paid, credited);
+      entries.push(entry);
+      addEntry(summary, entry);
+    } else addSliceSummary(summary, clipped, metadata, spans, kind, timeClass, paid, credited);
   };
   let calendarCursor = 0;
   const cuts: number[] = [];
@@ -204,7 +259,12 @@ function calculateGroup(
       for (const code of metadata.problems) {
         issues.push({
           code,
-          severity: 'blocking',
+          severity:
+            code === 'missing-arrangement' ||
+            code === 'unconfigured-policy' ||
+            code === 'unconfigured-calendar'
+              ? 'warning'
+              : 'blocking',
           message: problemMessages[code]!,
           personId: group.personId,
           engagementId: group.engagementId,
@@ -253,7 +313,7 @@ function calculateGroup(
             metadata,
             slice.work,
             'work',
-            'regular',
+            metadata.policy ? 'regular' : 'unclassified',
             true,
             true,
           );
@@ -388,6 +448,7 @@ export function calculatePreparedWork(
   facts: WorkFacts,
   plan: AccountingContextPlan,
   needed: Interval,
+  includeEntries = true,
 ): WorkCalculation {
   const query = plan.query;
   const selected = collectGroups(facts, query, plan);
@@ -396,11 +457,23 @@ export function calculatePreparedWork(
   const summaries: WorkSummary[] = [];
   const issues: WorkIssue[] = [];
   for (const group of selected.groups) {
-    const result = calculateGroup(group, query, group.context, calendars);
+    const result = calculateGroup(group, query, group.context, calendars, includeEntries);
     for (const entry of result.entries) entries.push(entry);
     summaries.push(result.summary);
     for (const problem of result.issues) issues.push(problem);
   }
+  sortEntries(entries);
+  return {
+    query,
+    context: needed,
+    entries,
+    summaries,
+    issues: normalizeIssues(issues),
+    inputs: selected.inputs,
+  };
+}
+
+function sortEntries(entries: WorkEntry[]): void {
   entries.sort(
     (a, b) =>
       compareText(a.personId, b.personId) ||
@@ -410,12 +483,38 @@ export function calculatePreparedWork(
       a.endMs - b.endMs ||
       compareText(JSON.stringify(a.sourceIds), JSON.stringify(b.sourceIds)),
   );
-  return {
-    query,
-    context: needed,
-    entries,
-    summaries,
-    issues: normalizeIssues(issues),
-    inputs: selected.inputs,
-  };
+}
+
+/** Each engagement uses precisely the same accounting path and input references as a single-person query. */
+export function* calculatePreparedEngagements(
+  facts: WorkFacts,
+  plan: AccountingContextPlan,
+): IterableIterator<WorkCalculation> {
+  const selected = collectGroups(facts, plan.query, plan, true);
+  const calendars = new CalendarIndex(facts);
+  for (const group of selected.groups) {
+    const query = {
+      startMs: plan.query.startMs,
+      endMs: plan.query.endMs,
+      personIds: [group.personId],
+      engagementIds: [group.engagementId],
+    };
+    const result = calculateGroup(group, query, group.context, calendars);
+    const entries = result.entries;
+    sortEntries(entries);
+    let startMs = group.context.startMs,
+      endMs = group.context.endMs;
+    for (const range of group.leaveRanges) {
+      startMs = Math.min(startMs, range.startMs);
+      endMs = Math.max(endMs, range.endMs);
+    }
+    yield {
+      query,
+      context: { startMs, endMs },
+      entries,
+      summaries: [result.summary],
+      issues: normalizeIssues(result.issues),
+      inputs: group.inputs,
+    };
+  }
 }

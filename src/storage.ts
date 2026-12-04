@@ -8,6 +8,10 @@ export interface StoreQuery {
   readonly engagementIds?: readonly string[];
   readonly overlap?: Interval;
   readonly source?: SourceRef;
+  readonly sources?: readonly SourceRef[];
+  readonly activityIds?: readonly string[];
+  readonly locationIds?: readonly string[];
+  readonly states?: readonly string[];
   readonly patternId?: string;
   /** Records referencing any selected raw event; empty selection matches none. */
   readonly eventIds?: readonly string[];

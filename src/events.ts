@@ -10,11 +10,32 @@ import type {
 } from './model.js';
 import { readers, insert } from './resources.js';
 import { dataOf, type Runner, type Session } from './session.js';
+import { arrangementIndex, resolveSubject, type ArrangementIndex } from './subject.js';
+import { sourceKey } from './store-selectors.js';
 
-async function ingest(session: Session, value: CreateInput<WorkEvent>): Promise<WorkEvent> {
-  const old = (await session.find('events', { source: value.source }))[0];
+export type EventInput = Omit<CreateInput<WorkEvent>, 'engagementId'> & {
+  readonly engagementId?: string;
+};
+async function ingest(
+  session: Session,
+  value: EventInput,
+  old?: WorkEvent,
+  index?: ArrangementIndex,
+): Promise<WorkEvent> {
+  const engagementId =
+    value.engagementId ??
+    old?.engagementId ??
+    (
+      await resolveSubject(
+        session,
+        { personId: value.personId, timeZone: session.options.defaultTimeZone ?? 'UTC' },
+        value.atMs,
+        index,
+      )
+    ).engagementId;
+  const normalized = { ...value, engagementId };
   if (old) {
-    const { id, ...incoming } = value;
+    const { id, ...incoming } = normalized;
     if (canonicalKey(dataOf(old)) !== canonicalKey(incoming))
       throw new WorkforceError(
         'IDEMPOTENCY_CONFLICT',
@@ -22,32 +43,39 @@ async function ingest(session: Session, value: CreateInput<WorkEvent>): Promise<
       );
     return old;
   }
-  for (const change of session.changes)
-    if (
-      change.table === 'events' &&
-      canonicalKey(change.value.source) === canonicalKey(value.source)
-    ) {
-      const { id, ...incoming } = value;
-      if (canonicalKey(dataOf(change.value)) !== canonicalKey(incoming))
-        throw new WorkforceError(
-          'IDEMPOTENCY_CONFLICT',
-          'Event source identity has different content.',
-        );
-      return change.value;
-    }
-  return insert(session, 'events', value);
+  return insert(session, 'events', normalized);
 }
 export function eventResource(runner: Runner) {
   return {
     ...readers(runner, 'events'),
-    record(input: CommandContext & CreateInput<WorkEvent>) {
+    record(input: CommandContext & EventInput) {
       const { commandId, actorId, ...value } = input;
-      return runner.run('events.record', input, (session) => ingest(session, value));
+      return runner.run('events.record', input, async (session) =>
+        ingest(session, value, (await session.find('events', { source: value.source }))[0]),
+      );
     },
-    recordMany(input: CommandContext & { readonly values: readonly CreateInput<WorkEvent>[] }) {
+    recordMany(input: CommandContext & { readonly values: readonly EventInput[] }) {
       return runner.run('events.recordMany', input, async (session) => {
+        const people = new Set<string>(),
+          ids = new Set<string>(),
+          sources = [];
+        for (const value of input.values) {
+          if (value.engagementId === undefined) people.add(value.personId);
+          ids.add(value.id);
+          sources.push(value.source);
+        }
+        const index = await arrangementIndex(session, people);
+        await session.prefetch('events', ids);
+        const known = new Map<string, WorkEvent>();
+        for (const row of await session.find('events', { sources }))
+          known.set(sourceKey(row.source), row);
         const result: WorkEvent[] = [];
-        for (const value of input.values) result.push(await ingest(session, value));
+        for (const value of input.values) {
+          const key = sourceKey(value.source);
+          const row = await ingest(session, value, known.get(key), index);
+          known.set(key, row);
+          result.push(row);
+        }
         return result;
       });
     },

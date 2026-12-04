@@ -1,72 +1,233 @@
 import { WorkforceError } from './errors.js';
 import { canonicalKey } from './canonical.js';
-import type { BreakInterval, CommandContext, CreateInput, SourceRef, WorkRecord } from './model.js';
+import type {
+  BreakInterval,
+  CommandContext,
+  CreateInput,
+  SourceRef,
+  WorkRecord,
+  WorkAssignment,
+} from './model.js';
 import { reconcileWorkEvents } from './events.js';
 import { readers, insert, validateReferences } from './resources.js';
 import { dataOf, type Runner, type Session } from './session.js';
 import { assertText } from './validation.js';
-export type RecordInput = Omit<
+import { arrangementIndex, resolveSubject, type ArrangementIndex } from './subject.js';
+import { localDateAt } from './time.js';
+type RecordFields = Omit<
   CreateInput<WorkRecord>,
-  'kind' | 'breaks' | 'classificationCodes' | 'evidence' | 'state' | 'issues'
+  | 'personId'
+  | 'engagementId'
+  | 'endMs'
+  | 'kind'
+  | 'breaks'
+  | 'classificationCodes'
+  | 'evidence'
+  | 'state'
+  | 'issues'
 > & {
+  readonly engagementId?: string;
+  readonly endMs?: number | null;
   readonly kind?: WorkRecord['kind'];
   readonly breaks?: readonly BreakInterval[];
   readonly classificationCodes?: readonly string[];
 };
-function details(value: RecordInput): CreateInput<WorkRecord> {
+/** A linked assignment supplies ownership and authored attribution. Ad hoc work needs a person. */
+export type RecordInput = RecordFields &
+  ({ readonly personId: string } | { readonly assignmentId: string; readonly personId?: string });
+export type RecordCorrection = Partial<
+  Omit<
+    RecordFields,
+    | 'id'
+    | 'assignmentId'
+    | 'assignmentRevision'
+    | 'activityId'
+    | 'locationId'
+    | 'pendingBreak'
+    | 'dutyId'
+  >
+> & {
+  readonly personId?: string;
+  readonly assignmentId?: string | null;
+  readonly assignmentRevision?: number;
+  readonly activityId?: string | null;
+  readonly locationId?: string | null;
+  readonly pendingBreak?: WorkRecord['pendingBreak'] | null;
+  readonly dutyId?: string | null;
+};
+
+async function details(
+  session: Session,
+  value: RecordInput,
+  index?: ArrangementIndex,
+  replay?: WorkRecord,
+): Promise<CreateInput<WorkRecord>> {
+  let plan: WorkAssignment | undefined;
+  if (!Number.isSafeInteger(value.startMs))
+    throw new WorkforceError('INVALID_RECORD', 'Record start must be integer milliseconds.');
+  const linked = value.assignmentId !== undefined;
+  if (linked) assertText(value.assignmentId!, 'Assignment identity');
+  if (!linked && value.assignmentRevision !== undefined)
+    throw new WorkforceError(
+      'INVALID_RECORD',
+      'An assignment revision needs an assignment identity.',
+    );
+  // Repeated imported source identities use their original canonical defaults,
+  // never repin to a later assignment or arrangement revision.
+  if (linked && !replay) {
+    plan = await session.get('assignments', value.assignmentId!);
+    if (value.assignmentRevision !== undefined && value.assignmentRevision !== plan.revision)
+      throw new WorkforceError('REVISION_CONFLICT', 'Assignment revision changed.');
+    if (
+      (value.personId !== undefined && value.personId !== plan.personId) ||
+      (value.engagementId !== undefined && value.engagementId !== plan.engagementId)
+    )
+      throw new WorkforceError(
+        'INVALID_RECORD',
+        'Attendance and assignment must have the same owner.',
+      );
+  }
+  const personId = value.personId ?? plan?.personId ?? (linked ? replay?.personId : undefined);
+  if (personId === undefined)
+    throw new WorkforceError('INVALID_RECORD', 'Supply a person or assignment.');
+  const owner = replay
+    ? {
+        personId,
+        engagementId: value.engagementId ?? replay.engagementId,
+        timeZone: value.timeZone ?? replay.timeZone ?? session.options.defaultTimeZone ?? 'UTC',
+      }
+    : await resolveSubject(
+        session,
+        {
+          personId,
+          engagementId: value.engagementId ?? plan?.engagementId,
+          timeZone: value.timeZone ?? plan?.timeZone,
+        },
+        value.startMs,
+        index,
+      );
+  const activityId = value.activityId ?? plan?.activityId ?? replay?.activityId;
+  const activity =
+    activityId === undefined || replay || (plan && plan.activityId === activityId)
+      ? undefined
+      : await session.get('activities', activityId);
   return {
     ...value,
-    kind: value.kind ?? 'active',
+    ...owner,
+    endMs: value.endMs ?? null,
+    activityId,
+    locationId: value.locationId ?? plan?.locationId ?? replay?.locationId,
+    rosterDate:
+      value.rosterDate ??
+      plan?.rosterDate ??
+      replay?.rosterDate ??
+      localDateAt(value.startMs, owner.timeZone),
+    dutyId: value.dutyId ?? plan?.dutyId ?? replay?.dutyId,
+    assignmentRevision:
+      value.assignmentRevision ??
+      plan?.revision ??
+      (linked ? replay?.assignmentRevision : undefined),
+    kind: value.kind ?? activity?.kind ?? plan?.kind ?? replay?.kind ?? 'active',
     breaks: value.breaks ?? [],
-    classificationCodes: value.classificationCodes ?? [],
+    classificationCodes:
+      value.classificationCodes ??
+      activity?.classificationCodes ??
+      plan?.classificationCodes ??
+      replay?.classificationCodes ??
+      [],
     evidence: { kind: 'manual' },
     state: 'current',
   };
 }
-async function assignmentReference(
-  session: Session,
-  value: CreateInput<WorkRecord>,
-  previous?: WorkRecord,
-): Promise<CreateInput<WorkRecord>> {
-  if (
-    previous &&
-    value.assignmentId === previous.assignmentId &&
-    value.assignmentRevision === previous.assignmentRevision
-  )
-    return value;
-  if (value.assignmentId === undefined) {
-    if (value.assignmentRevision !== undefined)
-      throw new WorkforceError(
-        'INVALID_RECORD',
-        'An assignment revision needs an assignment identity.',
-      );
-    return value;
-  }
-  assertText(value.assignmentId, 'Assignment identity');
-  const assignment = await session.get('assignments', value.assignmentId);
-  if (assignment.personId !== value.personId || assignment.engagementId !== value.engagementId)
-    throw new WorkforceError(
-      'INVALID_RECORD',
-      'Attendance and assignment must have the same owner.',
-    );
-  if (value.assignmentRevision !== undefined && assignment.revision !== value.assignmentRevision)
-    throw new WorkforceError('REVISION_CONFLICT', 'Assignment revision changed.');
-  return { ...value, assignmentRevision: assignment.revision };
-}
 async function record(session: Session, value: CreateInput<WorkRecord>): Promise<WorkRecord> {
-  return insert(session, 'records', await assignmentReference(session, value));
+  return insert(session, 'records', value);
+}
+export interface ConfirmationInput {
+  readonly id?: string;
+  readonly assignmentId: string;
+  readonly expectedAssignmentRevision: number;
+}
+const confirmationSource = (id: string) => ({ system: 'workforceonce.confirmation', id });
+async function confirmAssignment(
+  session: Session,
+  input: ConfirmationInput,
+  existing?: WorkRecord,
+): Promise<WorkRecord> {
+  const plan = await session.get('assignments', input.assignmentId);
+  if (plan.state !== 'published')
+    throw new WorkforceError('INVALID_TRANSITION', 'Only published assignments can be confirmed.');
+  if (plan.revision !== input.expectedAssignmentRevision)
+    throw new WorkforceError('REVISION_CONFLICT', 'Assignment revision changed.');
+  const source = confirmationSource(plan.id);
+  if (existing) {
+    if (
+      existing.evidence.kind !== 'confirmation' ||
+      existing.assignmentId !== plan.id ||
+      existing.assignmentRevision !== plan.revision ||
+      existing.state !== 'current'
+    )
+      throw new WorkforceError(
+        'INVALID_TRANSITION',
+        'An earlier confirmation exists; correct it explicitly.',
+      );
+    return existing;
+  }
+  return record(session, {
+    id: input.id ?? JSON.stringify(['confirmation', plan.id]),
+    personId: plan.personId,
+    engagementId: plan.engagementId,
+    startMs: plan.startMs,
+    endMs: plan.endMs,
+    kind: plan.kind,
+    breaks: plan.breaks,
+    classificationCodes: plan.classificationCodes,
+    activityId: plan.activityId,
+    locationId: plan.locationId,
+    rosterDate: plan.rosterDate,
+    timeZone: plan.timeZone,
+    dutyId: plan.dutyId,
+    assignmentId: plan.id,
+    assignmentRevision: plan.revision,
+    evidence: { kind: 'confirmation', source },
+    state: 'current',
+  });
 }
 export function attendanceResource(runner: Runner) {
   return {
     ...readers(runner, 'records'),
     record(input: CommandContext & RecordInput) {
       const { commandId, actorId, ...value } = input;
-      return runner.run('attendance.record', input, (session) => record(session, details(value)));
+      return runner.run('attendance.record', input, async (session) =>
+        record(session, await details(session, value)),
+      );
     },
     recordMany(input: CommandContext & { readonly values: readonly RecordInput[] }) {
       return runner.run('attendance.recordMany', input, async (session) => {
+        const people = new Set<string>(),
+          plans = new Set<string>(),
+          ids = new Set<string>(),
+          activities = new Set<string>();
+        for (const value of input.values) {
+          ids.add(value.id);
+          if (value.assignmentId !== undefined) plans.add(value.assignmentId);
+          else if (
+            value.personId !== undefined &&
+            (value.engagementId === undefined || value.timeZone === undefined)
+          )
+            people.add(value.personId);
+          if (value.activityId !== undefined) activities.add(value.activityId);
+        }
+        await session.prefetch('assignments', plans);
+        for (const id of plans) {
+          const plan = await session.get('assignments', id);
+          if (plan.activityId !== undefined) activities.add(plan.activityId);
+        }
+        const index = await arrangementIndex(session, people);
+        await session.prefetch('activities', activities);
+        await session.prefetch('records', ids);
         const result: WorkRecord[] = [];
-        for (const value of input.values) result.push(await record(session, details(value)));
+        for (const value of input.values)
+          result.push(await record(session, await details(session, value, index)));
         return result;
       });
     },
@@ -83,17 +244,14 @@ export function attendanceResource(runner: Runner) {
             'INVALID_RECORD',
             'Internal attendance source identities are reserved.',
           );
-        const next = { ...details(value), evidence: { kind: 'import' as const, source } };
         const old = (await session.find('records', { source }))[0];
+        const next = {
+          ...(await details(session, value, undefined, old)),
+          evidence: { kind: 'import' as const, source },
+        };
         if (old) {
           const { id, ...data } = next;
-          const original =
-            data.assignmentId !== undefined &&
-            data.assignmentId === old.assignmentId &&
-            data.assignmentRevision === undefined
-              ? { ...data, assignmentRevision: old.assignmentRevision }
-              : data;
-          if (canonicalKey(dataOf(old)) !== canonicalKey(original))
+          if (canonicalKey(dataOf(old)) !== canonicalKey(data))
             throw new WorkforceError(
               'IDEMPOTENCY_CONFLICT',
               'Imported source identity has different content.',
@@ -103,61 +261,49 @@ export function attendanceResource(runner: Runner) {
         return record(session, next);
       });
     },
-    confirm(
-      input: CommandContext & {
-        readonly id: string;
-        readonly assignmentId: string;
-        readonly expectedAssignmentRevision: number;
-      },
-    ) {
-      return runner.run('attendance.confirm', input, async (session) => {
-        const plan = await session.get('assignments', input.assignmentId);
-        if (plan.state !== 'published')
-          throw new WorkforceError(
-            'INVALID_TRANSITION',
-            'Only published assignments can be confirmed.',
-          );
-        if (plan.revision !== input.expectedAssignmentRevision)
-          throw new WorkforceError('REVISION_CONFLICT', 'Assignment revision changed.');
-        const source = { system: 'workforceonce.confirmation', id: plan.id };
-        const old = (await session.find('records', { source }))[0];
-        if (old) {
-          if (
-            old.evidence.kind !== 'confirmation' ||
-            old.assignmentId !== plan.id ||
-            old.assignmentRevision !== plan.revision ||
-            old.state !== 'current'
-          )
-            throw new WorkforceError(
-              'INVALID_TRANSITION',
-              'An earlier confirmation exists; correct it explicitly.',
-            );
-          return old;
+    confirm(input: CommandContext & ConfirmationInput) {
+      return runner.run('attendance.confirm', input, async (session) =>
+        confirmAssignment(
+          session,
+          input,
+          (await session.find('records', { source: confirmationSource(input.assignmentId) }))[0],
+        ),
+      );
+    },
+    confirmMany(input: CommandContext & { readonly values: readonly ConfirmationInput[] }) {
+      return runner.run('attendance.confirmMany', input, async (session) => {
+        const assignments = new Set<string>(),
+          ids = new Set<string>();
+        const sources: SourceRef[] = [];
+        for (const value of input.values) {
+          if (assignments.has(value.assignmentId))
+            throw new WorkforceError('INVALID_RECORD', 'Duplicate assignment in confirmation.');
+          assignments.add(value.assignmentId);
+          ids.add(value.id ?? JSON.stringify(['confirmation', value.assignmentId]));
+          sources.push(confirmationSource(value.assignmentId));
         }
-        return record(session, {
-          id: input.id,
-          personId: plan.personId,
-          engagementId: plan.engagementId,
-          startMs: plan.startMs,
-          endMs: plan.endMs,
-          kind: plan.kind,
-          breaks: plan.breaks,
-          classificationCodes: plan.classificationCodes,
-          activityId: plan.activityId,
-          locationId: plan.locationId,
-          rosterDate: plan.rosterDate,
-          assignmentId: plan.id,
-          assignmentRevision: plan.revision,
-          evidence: { kind: 'confirmation', source },
-          state: 'current',
-        });
+        await session.prefetch('assignments', assignments);
+        const activities = new Set<string>();
+        for (const id of assignments) {
+          const plan = await session.get('assignments', id);
+          if (plan.activityId !== undefined) activities.add(plan.activityId);
+        }
+        await session.prefetch('activities', activities);
+        await session.prefetch('records', ids);
+        const existing = new Map<string, WorkRecord>();
+        for (const row of await session.find('records', { sources }))
+          existing.set(row.evidence.source!.id, row);
+        const result: WorkRecord[] = [];
+        for (const value of input.values)
+          result.push(await confirmAssignment(session, value, existing.get(value.assignmentId)));
+        return result;
       });
     },
     correct(
       input: CommandContext & {
         readonly id: string;
         readonly expectedRevision: number;
-        readonly value: Omit<RecordInput, 'id'>;
+        readonly value: RecordCorrection;
         readonly reason: string;
       },
     ) {
@@ -172,24 +318,88 @@ export function attendanceResource(runner: Runner) {
               'INVALID_TRANSITION',
               'Voided attendance cannot be corrected.',
             );
+          const patch = input.value;
           if (
-            old.personId !== input.value.personId ||
-            old.engagementId !== input.value.engagementId
+            (patch.personId !== undefined && patch.personId !== old.personId) ||
+            (patch.engagementId !== undefined && patch.engagementId !== old.engagementId)
           )
             throw new WorkforceError(
               'INVALID_TRANSITION',
               'A correction cannot transfer attendance ownership.',
             );
-          const { id, ...next } = await assignmentReference(
-            session,
-            details({ ...input.value, id: old.id }),
-            old,
-          );
-          await validateReferences(session, 'records', { ...next, id: old.id });
-          return session.revise('records', old, input.expectedRevision, {
+          const {
+            personId,
+            engagementId,
+            assignmentId,
+            assignmentRevision,
+            activityId,
+            locationId,
+            pendingBreak,
+            dutyId,
+            ...fields
+          } = patch;
+          const next = {
+            ...dataOf(old),
+            startMs: fields.startMs ?? old.startMs,
+            endMs: fields.endMs === undefined ? old.endMs : fields.endMs,
+            kind: fields.kind ?? old.kind,
+            breaks: fields.breaks ?? old.breaks,
+            classificationCodes: fields.classificationCodes ?? old.classificationCodes,
+            rosterDate: fields.rosterDate ?? old.rosterDate,
+            timeZone: fields.timeZone ?? old.timeZone,
+          };
+          // Explicit null detaches an optional association. Unspecified fields retain their evidence.
+          const newAssignment =
+            assignmentId === null ? undefined : (assignmentId ?? old.assignmentId);
+          const changedLink = newAssignment !== old.assignmentId;
+          let linkedPlan: WorkAssignment | undefined;
+          let pin = assignmentRevision ?? (changedLink ? undefined : old.assignmentRevision);
+          if (
+            newAssignment !== undefined &&
+            (changedLink ||
+              (assignmentRevision !== undefined && assignmentRevision !== old.assignmentRevision))
+          ) {
+            assertText(newAssignment, 'Assignment identity');
+            const plan = await session.get('assignments', newAssignment);
+            linkedPlan = plan;
+            if (plan.personId !== old.personId || plan.engagementId !== old.engagementId)
+              throw new WorkforceError(
+                'INVALID_RECORD',
+                'Attendance and assignment must have the same owner.',
+              );
+            if (pin !== undefined && pin !== plan.revision)
+              throw new WorkforceError('REVISION_CONFLICT', 'Assignment revision changed.');
+            pin = plan.revision;
+          } else if (newAssignment === undefined) {
+            if (assignmentRevision !== undefined)
+              throw new WorkforceError(
+                'INVALID_RECORD',
+                'An assignment revision needs an assignment identity.',
+              );
+            pin = undefined;
+          }
+          const corrected = {
             ...next,
-            evidence: { ...old.evidence, kind: 'manual' },
-          });
+            assignmentId: newAssignment,
+            assignmentRevision: pin,
+            rosterDate:
+              fields.rosterDate ??
+              (changedLink ? linkedPlan?.rosterDate : undefined) ??
+              old.rosterDate,
+            timeZone:
+              fields.timeZone ?? (changedLink ? linkedPlan?.timeZone : undefined) ?? old.timeZone,
+            activityId: activityId === null ? undefined : (activityId ?? old.activityId),
+            locationId: locationId === null ? undefined : (locationId ?? old.locationId),
+            pendingBreak: pendingBreak === null ? undefined : (pendingBreak ?? old.pendingBreak),
+            dutyId:
+              dutyId === null
+                ? undefined
+                : (dutyId ?? (changedLink ? linkedPlan?.dutyId : old.dutyId)),
+            issues: undefined,
+            evidence: { ...old.evidence, kind: 'manual' as const },
+          };
+          await validateReferences(session, 'records', { ...corrected, id: old.id });
+          return session.revise('records', old, input.expectedRevision, corrected);
         },
         input.reason,
       );
@@ -248,7 +458,14 @@ export function attendanceResource(runner: Runner) {
           for (const value of result.records) {
             const old = await session.optional('records', value.id);
             if (!old) {
-              records.push(await record(session, value));
+              const normalized = await details(session, value);
+              records.push(
+                await record(session, {
+                  ...normalized,
+                  evidence: value.evidence,
+                  issues: value.issues,
+                }),
+              );
               continue;
             }
             if (old.evidence.kind !== 'events' || old.state !== 'current')
@@ -261,7 +478,12 @@ export function attendanceResource(runner: Runner) {
                 'INVALID_RECORD',
                 'Reconciliation must include every event already used by a record.',
               );
-            const { id, ...data } = value;
+            const normalized = await details(session, value, undefined, old);
+            const { id, ...data } = {
+              ...normalized,
+              evidence: value.evidence,
+              issues: value.issues,
+            };
             records.push(
               canonicalKey(dataOf(old)) === canonicalKey(data)
                 ? old

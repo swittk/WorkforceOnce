@@ -39,25 +39,21 @@ import { createWorkforce, createMemoryStore } from '@workforceonce/core';
 const workforce = createWorkforce({
   scopeId: 'workspace-a',
   store: createMemoryStore(),
+  actorId: 'supervisor',
+  defaultTimeZone: 'UTC',
+  defaultAssignmentState: 'published',
 });
 
 await workforce.assignments.create({
   commandId: 'plan-001',
-  actorId: 'planner',
   id: 'assignment-001',
   personId: 'person-a',
-  engagementId: 'employment-a',
   startMs: Date.parse('2026-11-02T08:00:00Z'),
   endMs: Date.parse('2026-11-02T16:00:00Z'),
-  rosterDate: '2026-11-02',
-  timeZone: 'UTC',
-  state: 'published',
 });
 
 await workforce.attendance.confirm({
   commandId: 'confirm-001',
-  actorId: 'supervisor',
-  id: 'attendance-001',
   assignmentId: 'assignment-001',
   expectedAssignmentRevision: 1,
 });
@@ -69,8 +65,7 @@ const result = await workforce.time.calculate({
 });
 ```
 
-Raw work remains visible without an arrangement, with a blocking issue before
-approval. [examples/basic.mjs](examples/basic.mjs) includes the calendar, policy
+Raw work can be recorded and reviewed without an arrangement; missing configuration is advisory and time remains explicitly unclassified. [examples/basic.mjs](examples/basic.mjs) includes the calendar, policy
 and arrangement needed for a complete reviewable workflow.
 
 ## Rules that matter
