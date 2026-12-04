@@ -1,7 +1,7 @@
 import { WorkforceError } from './errors.js';
 import type { BreakInterval, Interval, Table, Tables } from './model.js';
-import { localDayInterval, assertLocalDate } from './time.js';
-import { validateLocalSegment } from './planning.js';
+import { assertLocalDate } from './time.js';
+import { validateLocalSegment, validatePattern } from './planning.js';
 
 export function assertInterval(value: Interval): void {
   if (
@@ -96,9 +96,15 @@ export function validateEntity<K extends Table>(table: K, entity: Tables[K]): vo
         if (codes.has(window.code))
           throw new WorkforceError('INVALID_POLICY', 'Window codes must be unique.');
         codes.add(window.code);
-        for (const minute of [window.startMinute, window.endMinute])
-          if (!Number.isInteger(minute) || minute < 0 || minute >= 1440)
-            throw new WorkforceError('INVALID_POLICY', 'Clock minutes must be 0 through 1439.');
+        if (
+          !Number.isInteger(window.startMinute) ||
+          window.startMinute < 0 ||
+          window.startMinute >= 1440 ||
+          !Number.isInteger(window.endMinute) ||
+          window.endMinute < 0 ||
+          window.endMinute > 1440
+        )
+          throw new WorkforceError('INVALID_POLICY', 'Window start must be 0–1439 and end 0–1440.');
         if (window.startMinute === window.endMinute)
           throw new WorkforceError(
             'INVALID_POLICY',
@@ -124,29 +130,8 @@ export function validateEntity<K extends Table>(table: K, entity: Tables[K]): vo
     }
     case 'patterns': {
       const row = value as Tables['patterns'];
-      assertDate(row.anchorDate);
       timezone(row.timeZone);
-      if (row.untilDate !== undefined) {
-        assertDate(row.untilDate);
-        if (row.untilDate <= row.anchorDate)
-          throw new WorkforceError('INVALID_DATE', 'Pattern cutoff must follow its anchor.');
-      }
-      if (!Number.isInteger(row.recurrence.interval) || row.recurrence.interval < 1)
-        throw new WorkforceError(
-          'INVALID_POLICY',
-          'Recurrence interval must be a positive integer.',
-        );
-      for (const day of row.recurrence.weekdays ?? [])
-        if (!Number.isInteger(day) || day < 0 || day > 6)
-          throw new WorkforceError('INVALID_POLICY', 'Weekday must be 0 through 6.');
-      for (const segment of row.segments) validateLocalSegment(segment);
-      if (!row.segments.length)
-        throw new WorkforceError('INVALID_RECORD', 'A pattern needs at least one segment.');
-      for (const date of row.excludedDates) assertDate(date);
-      for (const [date, segments] of Object.entries(row.overrides)) {
-        assertDate(date);
-        for (const segment of segments ?? []) validateLocalSegment(segment);
-      }
+      validatePattern(row);
       break;
     }
     case 'assignments': {
@@ -155,6 +140,7 @@ export function validateEntity<K extends Table>(table: K, entity: Tables[K]): vo
       assertDate(row.rosterDate);
       timezone(row.timeZone);
       validateBreaks(row.breaks, row.startMs, row.endMs);
+      if (row.patternId !== undefined) assertText(row.patternId, 'Pattern identity');
       break;
     }
     case 'records': {
@@ -203,11 +189,4 @@ export function validateEntity<K extends Table>(table: K, entity: Tables[K]): vo
       break;
     }
   }
-}
-export function exceptionInterval(row: Tables['exceptions']): Interval {
-  if (row.period.kind === 'interval') return row.period;
-  return {
-    startMs: localDayInterval(row.period.startDate, row.period.timeZone).startMs,
-    endMs: localDayInterval(row.period.endDate, row.period.timeZone).startMs,
-  };
 }

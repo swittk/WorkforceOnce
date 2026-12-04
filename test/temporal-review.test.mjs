@@ -103,12 +103,23 @@ test('overnight arrival evidence outside context does not become a new arrival a
   );
 });
 
-test('late arrival is concluded only when its original required start is in complete context', () => {
+test('late arrival is concluded only when its original required start is in the relevant accounting context', () => {
   const input = facts({ records: [record('late', '2026-12-07T01:00Z', '2026-12-07T06:00Z')] });
   assert.deepEqual(late(calculate(input)), []);
   const complete = calculate(input, { startMs: ms('2026-12-06T00:00Z'), endMs: query.endMs });
+  assert.deepEqual(late(complete), []);
+  const fullQuery = { ...query, startMs: ms('2026-12-06T00:00Z') };
+  const whole = calculateWork({
+    facts: input,
+    query: fullQuery,
+    context: requiredContext({
+      query: fullQuery,
+      arrangements: input.arrangements,
+      policies: input.policies,
+    }),
+  });
   assert.deepEqual(
-    late(complete).map((issue) => issue.interval),
+    late(whole).map((issue) => issue.interval),
     [{ startMs: ms('2026-12-06T22:00Z'), endMs: ms('2026-12-07T01:00Z') }],
   );
   const withinDay = facts({

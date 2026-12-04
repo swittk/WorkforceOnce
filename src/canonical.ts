@@ -1,5 +1,6 @@
 /** Exact deterministic key for typed plain command values. Not a cryptographic digest. */
 export function canonicalKey(value: unknown): string {
+  if (typeof value === 'number' && !Number.isFinite(value)) return String(value);
   if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
   if (Array.isArray(value)) {
     const entries: string[] = [];

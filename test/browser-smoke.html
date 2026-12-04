@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>WorkforceOnce browser smoke test</title>
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <pre id="result">Running</pre>
+    <script type="module">
+      try {
+        // Direct native ESM import: no bundler, Node globals, or polyfills.
+        const { unionIntervals, localDayInterval } = await import('../dist/index.js');
+        const union = unionIntervals([
+          { startMs: 0, endMs: 10 },
+          { startMs: 5, endMs: 15 },
+        ]);
+        if (union.length !== 1 || union[0].endMs !== 15) throw new Error('Interval mismatch');
+        const day = localDayInterval('2026-03-08', 'America/New_York');
+        if (day.endMs - day.startMs !== 23 * 3600000) throw new Error('Timezone mismatch');
+        await import('../examples/basic.mjs');
+        document.getElementById('result').textContent = 'PASS';
+      } catch (error) {
+        document.getElementById('result').textContent = 'FAIL: ' + String(error);
+        throw error;
+      }
+    </script>
+  </body>
+</html>

@@ -42,8 +42,7 @@ In one transaction:
 New entities have revision 1. Updates increment it by exactly one. One command
 changes an entity at most once. Historical values and audits are immutable.
 
-A transaction around ordinary database queries is sufficient. Sequential
-unconditional saves cannot safely implement a swap or an approved snapshot.
+A transaction must enforce the revision, snapshot, receipt and uniqueness checks against concurrent writers. Ordinary read-committed checks alone are insufficient. Use a serialized scope transaction, serializable isolation with conflict retries, or equivalent locking/conditional writes and database uniqueness constraints. Preserve atomic exchanges by checking the final batch state. Sequential unconditional saves cannot safely implement a swap or an approved snapshot.
 If the backing service lacks suitable transactions, put the commit operation
 behind a server-side authority that provides them.
 
@@ -63,5 +62,4 @@ database before adoption.
 
 The eventIds selector returns records referencing any selected event. The
 rosterDateRange selector is a half-open local-date range; it is independent of
-physical overlap. Event references remain reserved by voided records so raw
-evidence cannot silently be reused.
+physical overlap. Event references remain reserved across record revisions, including voided records, so raw evidence cannot silently be reused. A revision cannot drop an existing raw-event reference.

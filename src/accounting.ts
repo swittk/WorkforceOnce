@@ -14,9 +14,10 @@ import {
   arrangementRange,
   collectGroups,
   compareText,
-  requiredContext,
+  prepareAccountingContext,
+  assignmentContext,
 } from './accounting-context.js';
-import type { FactGroup } from './accounting-context.js';
+import type { FactGroup, AccountingContextPlan } from './accounting-context.js';
 import { CalendarIndex, buildCalendar } from './accounting-calendar.js';
 import type { CalendarSegment } from './accounting-calendar.js';
 import { prepareGroup } from './accounting-segments.js';
@@ -163,7 +164,7 @@ function calculateGroup(
       personId: group.personId,
       engagementId: group.engagementId,
       sourceIds: sourceIds(spans),
-      interval,
+      interval: { startMs: interval.startMs, endMs: interval.endMs },
     });
   };
   const emit = (
@@ -367,24 +368,35 @@ export function calculateWork(input: {
   const { facts, query, context } = input;
   assertInterval(query);
   assertInterval(context);
-  const needed = requiredContext({
+  const plan = prepareAccountingContext({
     query,
     arrangements: facts.arrangements,
     policies: facts.policies,
   });
+  const needed = assignmentContext(plan, facts.exceptions);
   if (context.startMs > needed.startMs || context.endMs < needed.endMs) {
     throw new WorkforceError(
       'INCOMPLETE_CONTEXT',
       'Calculation context must include complete relevant local days and counting weeks.',
     );
   }
-  const selected = collectGroups(facts, query, context);
+  return calculatePreparedWork(facts, plan, needed);
+}
+
+/** Internal shared path for already-resolved store and pure queries. */
+export function calculatePreparedWork(
+  facts: WorkFacts,
+  plan: AccountingContextPlan,
+  needed: Interval,
+): WorkCalculation {
+  const query = plan.query;
+  const selected = collectGroups(facts, query, plan);
   const calendars = new CalendarIndex(facts);
   const entries: WorkEntry[] = [];
   const summaries: WorkSummary[] = [];
   const issues: WorkIssue[] = [];
   for (const group of selected.groups) {
-    const result = calculateGroup(group, query, context, calendars);
+    const result = calculateGroup(group, query, group.context, calendars);
     for (const entry of result.entries) entries.push(entry);
     summaries.push(result.summary);
     for (const problem of result.issues) issues.push(problem);
@@ -400,7 +412,7 @@ export function calculateWork(input: {
   );
   return {
     query,
-    context,
+    context: needed,
     entries,
     summaries,
     issues: normalizeIssues(issues),

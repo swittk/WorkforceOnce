@@ -9,7 +9,7 @@ import type {
   StoreRead,
   WorkforceStore,
 } from './storage.js';
-import { localDayInterval } from './time.js';
+import { startOfLocalDate } from './time.js';
 
 type Value = Tables[Table];
 interface TableState {
@@ -88,10 +88,9 @@ function prepareSelector(query: StoreQuery) {
       if ('atMs' in value) return value.atMs >= startMs && value.atMs < endMs;
       if ('period' in value) {
         const p = value.period;
-        const a =
-          p.kind === 'interval' ? p.startMs : localDayInterval(p.startDate, p.timeZone).startMs;
-        const b = p.kind === 'interval' ? p.endMs : localDayInterval(p.endDate, p.timeZone).startMs;
-        return a < endMs && b > startMs;
+        const a = p.kind === 'interval' ? p.startMs : startOfLocalDate(p.startDate, p.timeZone);
+        const b = p.kind === 'interval' ? p.endMs : startOfLocalDate(p.endDate, p.timeZone);
+        return a < b && a < endMs && b > startMs;
       }
       if ('snapshot' in value)
         return value.snapshot.query.startMs < endMs && value.snapshot.query.endMs > startMs;
@@ -115,7 +114,7 @@ function removeIndices(table: TableState, value: Value): void {
   for (const id of eventIdsOf(value)) table.eventOwners.delete(id);
   const occurrence = occurrenceOf(value);
   if (occurrence) table.occurrences.delete(occurrence);
-  if ('patternId' in value && value.patternId)
+  if ('patternId' in value && value.patternId !== undefined)
     table.patterns.get(value.patternId)?.delete(value.id);
 }
 function addIndices(table: TableState, value: Value): void {
@@ -125,7 +124,8 @@ function addIndices(table: TableState, value: Value): void {
   for (const id of eventIdsOf(value)) table.eventOwners.set(id, value.id);
   const occurrence = occurrenceOf(value);
   if (occurrence) table.occurrences.set(occurrence, value.id);
-  if ('patternId' in value && value.patternId) addIndex(table.patterns, value.patternId, value.id);
+  if ('patternId' in value && value.patternId !== undefined)
+    addIndex(table.patterns, value.patternId, value.id);
 }
 
 /**
@@ -167,7 +167,7 @@ export function createMemoryStore(): WorkforceStore {
       if (snapshotToken !== undefined && snapshotToken !== snapshot) {
         throw new WorkforceError('SNAPSHOT_CONFLICT', 'The requested read snapshot has changed.');
       }
-      const pages: Record<string, StorePage> = {};
+      const pages: Record<string, StorePage> = Object.create(null);
       for (const [name, query] of Object.entries(queries)) {
         const table = tableFor(scope, query.table);
         const limit = query.limit ?? 1000;
@@ -250,8 +250,16 @@ export function createMemoryStore(): WorkforceStore {
         if (old) {
           const source = sourceOf(old),
             occurrence = occurrenceOf(old);
-          for (const eventId of eventIdsOf(old))
-            removedUnique.add(JSON.stringify([change.table, 'event', eventId]));
+          const priorEvents = eventIdsOf(old);
+          if (priorEvents.length) {
+            const nextEvents = new Set(eventIdsOf(change.value));
+            for (const eventId of priorEvents)
+              if (!nextEvents.has(eventId))
+                throw new WorkforceError(
+                  'INVALID_TRANSITION',
+                  'A record revision must retain its raw event references.',
+                );
+          }
           if (source)
             removedUnique.add(JSON.stringify([change.table, 'source', sourceKey(source)]));
           if (occurrence)

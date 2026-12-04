@@ -15,6 +15,7 @@ import {
   assertLocalDate,
   daysBetween,
   localDateAt,
+  paddedLocalDate,
   resolveLocalDateTime,
   weekday,
 } from './time.js';
@@ -74,13 +75,15 @@ export function patternMatchesDate(pattern: WorkPattern, date: LocalDate): boole
         pattern.recurrence.weekdays.includes(weekday(date)))
     );
   }
+  const day = weekday(date);
+  const weekdays = pattern.recurrence.weekdays;
   return (
     Math.floor(elapsed / 7) % pattern.recurrence.interval === 0 &&
-    (pattern.recurrence.weekdays ?? [weekday(pattern.anchorDate)]).includes(weekday(date))
+    (weekdays === undefined ? day === weekday(pattern.anchorDate) : weekdays.includes(day))
   );
 }
 
-function validatePattern(pattern: WorkPattern): void {
+export function validatePattern(pattern: WorkPattern): void {
   assertLocalDate(pattern.anchorDate);
   if (pattern.untilDate !== undefined) {
     assertLocalDate(pattern.untilDate);
@@ -103,6 +106,8 @@ function validatePattern(pattern: WorkPattern): void {
         'Recurrence weekdays use Sunday zero through Saturday six.',
       );
   }
+  if (!pattern.segments.length)
+    throw new WorkforceError('INVALID_RECORD', 'A pattern needs at least one segment.');
   for (const segment of pattern.segments) validateLocalSegment(segment);
   for (const date of pattern.excludedDates) assertLocalDate(date);
   for (const [date, segments] of Object.entries(pattern.overrides)) {
@@ -182,14 +187,16 @@ export function expandWorkPattern(
   }
   if (minStartOffset === Infinity) return [];
   // The extra day covers explicit earlier/later resolution of a skipped local date.
-  let first = addLocalDays(localDateAt(window.startMs, pattern.timeZone), -maxEndOffset - 1);
-  let last = addLocalDays(localDateAt(window.endMs - 1, pattern.timeZone), -minStartOffset + 1);
+  let first = paddedLocalDate(localDateAt(window.startMs, pattern.timeZone), -maxEndOffset - 1);
+  let last = paddedLocalDate(localDateAt(window.endMs - 1, pattern.timeZone), -minStartOffset + 1);
   if (first < pattern.anchorDate) first = pattern.anchorDate;
   if (pattern.untilDate !== undefined && last >= pattern.untilDate)
     last = addLocalDays(pattern.untilDate, -1);
   const excluded = new Set(pattern.excludedDates);
   const assignments: CreateInput<WorkAssignment>[] = [];
-  for (let date = first; date <= last; date = addLocalDays(date, 1)) {
+  const finalDay = Date.parse(last + 'T00:00:00Z');
+  for (let day = Date.parse(first + 'T00:00:00Z'); day <= finalDay; day += 86_400_000) {
+    const date = new Date(day).toISOString().slice(0, 10);
     if (!patternMatchesDate(pattern, date) || excluded.has(date)) continue;
     const replacement = pattern.overrides[date];
     const segments = replacement === undefined ? pattern.segments : replacement;
@@ -248,7 +255,8 @@ export function expandWorkPattern(
     }
   }
   return assignments.sort(
-    (a, b) => a.startMs - b.startMs || a.endMs - b.endMs || a.id.localeCompare(b.id),
+    (a, b) =>
+      a.startMs - b.startMs || a.endMs - b.endMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
 }
 

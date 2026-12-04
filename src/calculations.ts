@@ -1,4 +1,5 @@
-import { calculateWork, requiredContext, calculationInputKey } from './accounting.js';
+import { calculatePreparedWork, calculationInputKey } from './accounting.js';
+import { prepareAccountingContext, assignmentContext } from './accounting-context.js';
 import type { Entity, WorkCalculation, WorkFacts, WorkQuery } from './model.js';
 import type { Session, Runner } from './session.js';
 import { addLocalDays, localDateAt } from './time.js';
@@ -25,8 +26,11 @@ export async function calculateFromStore(
   }
   const policies = await session.find('policies', { ids: [...policyIds] });
   const calendars = await session.find('calendars', { ids: [...calendarIds] });
-  const context = requiredContext({ query, arrangements, policies });
-  const physicalAssignments = await session.find('assignments', { ...selector, overlap: context });
+  const plan = prepareAccountingContext({ query, arrangements, policies });
+  const context = plan.window;
+  const exceptions = await session.find('exceptions', { ...selector, overlap: context });
+  const complete = assignmentContext(plan, exceptions);
+  const physicalAssignments = await session.find('assignments', { ...selector, overlap: complete });
   // Include roster-date attribution even when a segment starts on a later physical day.
   // One UTC day either side covers every IANA local date; the engine applies exact zones.
   const rosterAssignments = await session.find('assignments', {
@@ -50,7 +54,6 @@ export async function calculateFromStore(
   for (const record of records) for (const id of record.evidence.eventIds ?? []) eventIds.add(id);
   const linkedEvents = await session.find('events', { ...selector, ids: [...eventIds] });
   const events = merge(eventsInContext, linkedEvents);
-  const exceptions = await session.find('exceptions', { ...selector, overlap: context });
   // Templates/catalogue definitions do not alter already recorded physical facts.
   const facts: WorkFacts = {
     activities: [],
@@ -63,7 +66,7 @@ export async function calculateFromStore(
     records,
     exceptions,
   };
-  return calculateWork({ facts, query, context });
+  return calculatePreparedWork(facts, plan, complete);
 }
 export function timeResource(runner: Runner) {
   return {

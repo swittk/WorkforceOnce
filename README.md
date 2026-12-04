@@ -3,7 +3,7 @@
 A TypeScript library for planned work, attendance and working-time accounting.
 It separates expected work, reported facts and reviewed quantities.
 
-**Initial draft.** Node.js 18 or later; ESM; no runtime dependencies. Licensing
+**Initial draft.** Standard JavaScript ES2022 modules and Intl time-zone data; no runtime dependencies. Supports compatible browsers and JavaScript runtimes (including Node.js 18 and later). Licensing
 is undecided and the package is not published. Development proposals target
 **premaster**. **master** is reserved for stable accepted source.
 

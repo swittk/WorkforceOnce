@@ -19,9 +19,10 @@ function formatter(timeZone: string): Intl.DateTimeFormat {
   if (cached) return cached;
   let created: Intl.DateTimeFormat;
   try {
-    created = new Intl.DateTimeFormat('en-GB-u-ca-iso8601-hc-h23', {
+    created = new Intl.DateTimeFormat('en-GB-u-ca-gregory-hc-h23', {
       timeZone,
       year: 'numeric',
+      era: 'short',
       month: '2-digit',
       day: '2-digit',
       hour: '2-digit',
@@ -66,6 +67,14 @@ export function addLocalDays(date: LocalDate, days: number): LocalDate {
   return value;
 }
 
+/** Clamp lookup padding to authored Gregorian date bounds, not actual occurrence dates. */
+export function paddedLocalDate(date: LocalDate, days: number): LocalDate {
+  const minimum = Date.parse('0001-01-01T00:00:00Z');
+  const maximum = Date.parse('9999-12-31T00:00:00Z');
+  const instant = Math.max(minimum, Math.min(maximum, dateEpoch(date) + days * DAY_MS));
+  return new Date(instant).toISOString().slice(0, 10);
+}
+
 export function daysBetween(startDate: LocalDate, endDate: LocalDate): number {
   return (dateEpoch(endDate) - dateEpoch(startDate)) / DAY_MS;
 }
@@ -84,7 +93,8 @@ export function startOfWeekDate(date: LocalDate, weekStartsOn: number): LocalDat
 }
 
 export function localDateTimeAt(epochMs: number, timeZone: string): LocalDateTime {
-  let year = '',
+  let year = 0,
+    beforeCommonEra = false,
     month = '',
     day = '';
   let hour = 0,
@@ -93,7 +103,10 @@ export function localDateTimeAt(epochMs: number, timeZone: string): LocalDateTim
   for (const part of formatter(timeZone).formatToParts(epochMs)) {
     switch (part.type) {
       case 'year':
-        year = part.value.padStart(4, '0');
+        year = Number(part.value);
+        break;
+      case 'era':
+        beforeCommonEra = part.value === 'BC';
         break;
       case 'month':
         month = part.value;
@@ -112,8 +125,15 @@ export function localDateTimeAt(epochMs: number, timeZone: string): LocalDateTim
         break;
     }
   }
+  // Intl probes may cross the authored four-digit date boundary. Convert
+  // their Gregorian year-of-era to a standard astronomical ISO year.
+  const isoYear = beforeCommonEra ? 1 - year : year;
+  const yearText =
+    isoYear >= 0 && isoYear <= 9999
+      ? String(isoYear).padStart(4, '0')
+      : (isoYear < 0 ? '-' : '+') + String(Math.abs(isoYear)).padStart(6, '0');
   return {
-    date: `${year}-${month}-${day}`,
+    date: `${yearText}-${month}-${day}`,
     minute: hour * 60 + minute,
     second,
     millisecond: ((epochMs % 1000) + 1000) % 1000,
@@ -147,7 +167,16 @@ export function resolveLocalDateTime(input: {
       'INVALID_DATE',
       'Local minute must be an integer from zero through 1439.',
     );
-  const wall = dateEpoch(date) + minute * MINUTE_MS;
+  return resolveWallTime(
+    dateEpoch(date) + minute * MINUTE_MS,
+    timeZone,
+    input.disambiguation ?? 'reject',
+  );
+}
+
+/** Internal wall-clock resolution also handles adjacent dates used by boundary lookups. */
+function resolveWallTime(wall: number, timeZone: string, choice: TimeDisambiguation): number {
+  if (timeZone === 'UTC') return wall;
   const offsets = new Set<number>();
   // Examine both sides of the local date; this also handles whole-day offset changes.
   for (const delta of [-2 * DAY_MS, -DAY_MS, 0, DAY_MS, 2 * DAY_MS]) {
@@ -172,11 +201,10 @@ export function resolveLocalDateTime(input: {
   }
   exact.sort((a, b) => a - b);
   if (exact.length === 1) return exact[0]!;
-  const choice = input.disambiguation ?? 'reject';
   if (choice === 'reject')
     throw new WorkforceError(
       'AMBIGUOUS_TIME',
-      `Local time ${date} at minute ${minute} is ${exact.length ? 'repeated' : 'nonexistent'} in ${timeZone}.`,
+      `Local time ${new Date(wall).toISOString()} is ${exact.length ? 'repeated' : 'nonexistent'} in ${timeZone}.`,
     );
   if (exact.length) return choice === 'earlier' ? exact[0]! : exact[exact.length - 1]!;
   const selected = choice === 'earlier' ? earlier : later;
@@ -185,17 +213,34 @@ export function resolveLocalDateTime(input: {
   return selected.instant;
 }
 
-function startOfLocalDate(date: LocalDate, timeZone: string): number {
-  const earlier = resolveLocalDateTime({ date, minute: 0, timeZone, disambiguation: 'earlier' });
-  if (localDateAt(earlier, timeZone) === date) return earlier;
-  return resolveLocalDateTime({ date, minute: 0, timeZone, disambiguation: 'later' });
+/** Earliest physical instant at or beyond a local date's midnight. */
+export function startOfLocalDate(date: LocalDate, timeZone: string): number {
+  return startOfWallDate(dateEpoch(date), timeZone);
+}
+
+function startOfWallDate(wall: number, timeZone: string): number {
+  if (timeZone === 'UTC') return wall;
+  const earlier = resolveWallTime(wall, timeZone, 'earlier');
+  if (localEpoch(earlier, timeZone) === wall) return earlier;
+  const later = resolveWallTime(wall, timeZone, 'later');
+  // Midnight may be inside a gap, including when a gap straddles midnight
+  // or skips an entire date. Find the actual first instant at or after it.
+  let low = earlier;
+  let high = later;
+  while (high - low > 1) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (localEpoch(middle, timeZone) < wall) low = middle;
+    else high = middle;
+  }
+  return high;
 }
 
 /** Physical day boundaries. A skipped calendar date has an empty interval. */
 export function localDayInterval(date: LocalDate, timeZone: string): Interval {
+  const wall = dateEpoch(date);
   return {
-    startMs: startOfLocalDate(date, timeZone),
-    endMs: startOfLocalDate(addLocalDays(date, 1), timeZone),
+    startMs: startOfWallDate(wall, timeZone),
+    endMs: startOfWallDate(wall + DAY_MS, timeZone),
   };
 }
 

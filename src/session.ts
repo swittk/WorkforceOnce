@@ -127,7 +127,16 @@ export function createRunner(options: WorkforceOptions): Runner {
       if (!Number.isSafeInteger(atMs))
         throw new WorkforceError('INVALID_RECORD', 'Clock must return integer epoch milliseconds.');
       const session = new Session(options, input, atMs);
-      const result = await apply(session);
+      let result: T;
+      try {
+        result = await apply(session);
+      } catch (error) {
+        const committed = await options.store.command(options.scopeId, input.commandId);
+        if (!committed) throw error;
+        if (committed.payloadKey !== payloadKey)
+          throw new WorkforceError('IDEMPOTENCY_CONFLICT', 'Command key has different input.');
+        return committed.result as T;
+      }
       if (session.snapshot === undefined) {
         const read = await options.store.read(options.scopeId, {});
         session.snapshot = read.snapshotToken;

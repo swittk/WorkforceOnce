@@ -53,6 +53,8 @@ export interface HistoricalRevision<T extends Entity = Entity> {
  * commit checks revisions and source/occurrence uniqueness, then publishes
  * changes, historical revisions and the exact idempotency result atomically.
  * Matching receipt wins before revision checks. Rejected batches do not write.
+ * Raw event ownership survives all record revisions; existing references cannot
+ * be dropped. All checks must be atomic against concurrent writers.
  * Durable providers index scope/table/id, person/engagement plus overlap,
  * source identity, pattern occurrence, and historical revision.
  */

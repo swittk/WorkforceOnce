@@ -34,7 +34,7 @@ async function assignmentReference(
     value.assignmentRevision === previous.assignmentRevision
   )
     return value;
-  if (!value.assignmentId) {
+  if (value.assignmentId === undefined) {
     if (value.assignmentRevision !== undefined)
       throw new WorkforceError(
         'INVALID_RECORD',
@@ -42,6 +42,7 @@ async function assignmentReference(
       );
     return value;
   }
+  assertText(value.assignmentId, 'Assignment identity');
   const assignment = await session.get('assignments', value.assignmentId);
   if (assignment.personId !== value.personId || assignment.engagementId !== value.engagementId)
     throw new WorkforceError(
@@ -72,11 +73,27 @@ export function attendanceResource(runner: Runner) {
     import(input: CommandContext & RecordInput & { readonly source: SourceRef }) {
       return runner.run('attendance.import', input, async (session) => {
         const { commandId, actorId, source, ...value } = input;
+        assertText(source.system, 'Source system');
+        assertText(source.id, 'Source identity');
+        if (
+          source.system === 'workforceonce.confirmation' ||
+          source.system === 'workforceonce.events'
+        )
+          throw new WorkforceError(
+            'INVALID_RECORD',
+            'Internal attendance source identities are reserved.',
+          );
         const next = { ...details(value), evidence: { kind: 'import' as const, source } };
         const old = (await session.find('records', { source }))[0];
         if (old) {
           const { id, ...data } = next;
-          if (canonicalKey(dataOf(old)) !== canonicalKey(data))
+          const original =
+            data.assignmentId !== undefined &&
+            data.assignmentId === old.assignmentId &&
+            data.assignmentRevision === undefined
+              ? { ...data, assignmentRevision: old.assignmentRevision }
+              : data;
+          if (canonicalKey(dataOf(old)) !== canonicalKey(original))
             throw new WorkforceError(
               'IDEMPOTENCY_CONFLICT',
               'Imported source identity has different content.',
@@ -105,7 +122,12 @@ export function attendanceResource(runner: Runner) {
         const source = { system: 'workforceonce.confirmation', id: plan.id };
         const old = (await session.find('records', { source }))[0];
         if (old) {
-          if (old.assignmentRevision !== plan.revision || old.state !== 'current')
+          if (
+            old.evidence.kind !== 'confirmation' ||
+            old.assignmentId !== plan.id ||
+            old.assignmentRevision !== plan.revision ||
+            old.state !== 'current'
+          )
             throw new WorkforceError(
               'INVALID_TRANSITION',
               'An earlier confirmation exists; correct it explicitly.',

@@ -6,4 +6,4 @@ Use immutable typed plain data, explicit domain validation, straight loops, boun
 
 Use synthetic fixtures and generic documentation. Never copy private consumer source or operational material. Keep development logs outside Git.
 
-Target Node 18 and later. Preserve master as stable source; proposals target premaster. Licensing is undecided and package publication is disabled.
+Use runtime-neutral ES2022 and Intl APIs; verify Node 18 compatibility and browser execution. Node-only APIs belong in development tooling. Preserve master as stable source; proposals target premaster. Licensing is undecided and package publication is disabled.

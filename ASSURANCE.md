@@ -22,6 +22,11 @@ The tests use synthetic data. They verify the reference adapter and library
 contract; they are not a conformance result for an unimplemented database adapter.
 The CI matrix targets Node.js 18, 20, 22 and 24. The examples exercise the built ESM
 entry point. The library has no runtime package dependencies or Temporal global.
+The core compiles against ES2022 alone, with no Node or DOM ambient types.
+For a native browser ESM smoke test, build the package, serve the checkout with
+a static HTTP server and open test/browser-smoke.html. It checks interval
+union, a daylight-saving boundary and the full example approval workflow.
+No browser bundler or polyfills are required.
 
 Run npm run bench for a bounded synthetic calculation benchmark. It reports
 workload size, output size and median elapsed time, with quantity conservation

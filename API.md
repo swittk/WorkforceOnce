@@ -125,8 +125,7 @@ const status = await workforce.reviews.status(approved.id);
 
 The facade reads complete applicable local days/weeks, then reports the requested
 interval. Standalone calculateWork accepts an explicit complete fact set and
-context; use requiredContext before fetching those facts. An incomplete declared
-context is rejected.
+context; use requiredContext with arrangements and policies to find the accounting fetch window, fetch overlapping exceptions, then supply those exceptions to requiredContext to include the full planned-work evidence for date-based exceptions. Fetch assignments over the expanded window, but attendance only over the accounting window. An incomplete declared context is rejected. A wider supplied envelope does not alter the per-engagement calculation.
 
 Worked time excludes every break; paid-break credit is policy-controlled.
 Overlapping active records count once physically, while activity/code/location

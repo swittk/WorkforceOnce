@@ -31,7 +31,7 @@ export function prepareGroup(group: FactGroup, context: Interval): PreparedGroup
   const spans: TimeSpan[] = [];
   const issues: WorkIssue[] = [];
   const expectedByAssignment = new Map<string, readonly Interval[]>();
-  const expected: Interval[] = [];
+  const fullExpected: Interval[] = [];
   const actual: Interval[] = [];
   const exceptionCoverage: Interval[] = [];
   const reconciled = new Set<string>();
@@ -56,10 +56,11 @@ export function prepareGroup(group: FactGroup, context: Interval): PreparedGroup
     assertInterval(assignment);
     checkBreaks(assignment.breaks, assignment);
     if (assignment.kind !== 'active') continue;
-    const pieces = clipIntervals(subtractIntervals([assignment], assignment.breaks), context);
+    const full = subtractIntervals([assignment], assignment.breaks);
+    for (const piece of full) fullExpected.push(piece);
+    const pieces = clipIntervals(full, context);
     expectedByAssignment.set(assignment.id, pieces);
     for (const piece of pieces) {
-      expected.push(piece);
       spans.push({ ...piece, kind: 'expected', source: assignment });
     }
   }
@@ -108,17 +109,16 @@ export function prepareGroup(group: FactGroup, context: Interval): PreparedGroup
     }
   }
 
-  const expectedUnion = unionIntervals(expected);
+  const expectedUnion = unionIntervals(fullExpected);
   for (const exception of group.exceptions) {
     const range = exceptionRange(exception);
     assertInterval(range);
     const relevant = overlap(range, context);
     if (!relevant) continue;
-    const pieces =
-      exception.period.kind === 'dates'
-        ? intersectSortedIntervals(expectedUnion, relevant)
-        : [relevant];
-    if (exception.period.kind === 'dates' && pieces.length === 0) {
+    const dateBased = exception.period.kind === 'dates';
+    const resolved = dateBased ? intersectSortedIntervals(expectedUnion, range) : [range];
+    const pieces = clipIntervals(resolved, context);
+    if (dateBased && resolved.length === 0) {
       issue(
         exception.type === 'leave' ? 'unresolved-leave' : 'unresolved-absence',
         'A date-based exception has no expected active intervals; supply explicit intervals or reconcile the plan.',

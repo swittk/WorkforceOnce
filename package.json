@@ -27,9 +27,6 @@
     "ASSURANCE.md",
     "examples"
   ],
-  "engines": {
-    "node": ">=18"
-  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -38,8 +35,7 @@
     "check": "npm run typecheck && npm test"
   },
   "devDependencies": {
-    "typescript": "5.9.3",
-    "@types/node": "18.19.130"
+    "typescript": "5.9.3"
   },
   "repository": {
     "type": "git",

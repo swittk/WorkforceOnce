@@ -155,15 +155,6 @@ export class CalendarIndex {
   }
 }
 
-function signature(segment: CalendarSegment): string {
-  return JSON.stringify([
-    segment.arrangement?.timeZone,
-    segment.arrangement?.calendarId,
-    segment.policy?.weekStartsOn,
-    segment.policy?.weeklyThresholdMinutes ?? null,
-  ]);
-}
-
 export function buildCalendar(
   group: FactGroup,
   context: Interval,
@@ -215,8 +206,7 @@ export function buildCalendar(
   events.sort((a, b) => a.time - b.time || Number(a.add) - Number(b.add));
   const active = new Set<DayFragment>();
   const segments: CalendarSegment[] = [];
-  const issues: WorkIssue[] = [];
-  let previous: CalendarSegment | undefined;
+  const issues = group.policyIssues;
   let i = 0;
   while (i < events.length) {
     const startMs = events[i]!.time;
@@ -281,47 +271,6 @@ export function buildCalendar(
         : {}),
     };
     segments.push(segment);
-    if (
-      arrangement &&
-      policy &&
-      previous?.arrangement &&
-      previous.policy &&
-      signature(previous) !== signature(segment) &&
-      (previous.policy.weeklyThresholdMinutes !== undefined ||
-        policy.weeklyThresholdMinutes !== undefined)
-    ) {
-      const oldStartDate = startOfWeekDate(
-        localDateAt(previous.endMs - 1, previous.arrangement.timeZone),
-        previous.policy.weekStartsOn,
-      );
-      const newStartDate = startOfWeekDate(localDate, policy.weekStartsOn);
-      const oldWeek = {
-        startMs: index.day(oldStartDate, previous.arrangement.timeZone).startMs,
-        endMs: index.day(addLocalDays(oldStartDate, 7), previous.arrangement.timeZone).startMs,
-      };
-      const newWeek = {
-        startMs: index.day(newStartDate, arrangement.timeZone).startMs,
-        endMs: index.day(addLocalDays(newStartDate, 7), arrangement.timeZone).startMs,
-      };
-      if (startMs !== oldWeek.endMs || startMs !== newWeek.startMs) {
-        issues.push({
-          code: 'weekly-policy-conflict',
-          severity: 'blocking',
-          message:
-            'A weekly threshold, week boundary, time zone or calendar changes inside a counting week.',
-          personId: group.personId,
-          engagementId: group.engagementId,
-          sourceIds: [
-            ...new Set([previous.arrangement.id, arrangement.id, previous.policy.id, policy.id]),
-          ].sort(compareText),
-          interval: {
-            startMs: Math.max(context.startMs, Math.min(oldWeek.startMs, newWeek.startMs)),
-            endMs: Math.min(context.endMs, Math.max(oldWeek.endMs, newWeek.endMs)),
-          },
-        });
-      }
-    }
-    if (arrangement && policy) previous = segment;
   }
   return { segments, issues };
 }
