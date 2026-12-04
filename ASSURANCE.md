@@ -1,0 +1,48 @@
+# Assurance and adoption
+
+This is an unpublished draft with one current pre-release contract. Licensing
+remains undecided. Passing tests does not authorize a merge or a package release.
+
+## Executable checks
+
+Run npm run check to type-check, build and execute the test corpus. It includes:
+
+- Independent fixed-result accounting scenarios and a deterministic
+  minute-resolution oracle for physical union and daily-first weekly thresholds.
+- Interval algebra, overnight work, recurrence anchors, local calendar boundaries,
+  daylight-saving gaps/folds and non-hour transitions.
+- Scoped storage selectors, pagination, revision/snapshot conflicts, atomic
+  writes, idempotency receipts, provenance uniqueness and immutable history.
+- Complete facade workflows, approval staleness after corrections and late
+  insertions, preserved historical reviews and failure between read and commit.
+- Event reconciliation, adjacent sessions and deliberate ownership of discarded
+  or corrected evidence.
+
+The tests use synthetic data. They verify the reference adapter and library
+contract; they are not a conformance result for an unimplemented database adapter.
+The CI matrix targets Node.js 18, 20, 22 and 24. The examples exercise the built ESM
+entry point. The library has no runtime package dependencies or Temporal global.
+
+Run npm run bench for a bounded synthetic calculation benchmark. It reports
+workload size, output size and median elapsed time, with quantity conservation
+checks. Timings depend on the host, timezone database and competing workloads;
+the benchmark excludes durable storage and application network latency.
+
+## Before a release or production adoption
+
+- Choose licensing and explicitly approve publication.
+- Complete formal lifecycle modeling and executable refinement conformance on
+  the exact proposed release source. This draft does not yet contain a TLA+
+  suite or claim a formal proof.
+- Qualify the real storage adapter, including concurrent database transactions,
+  isolation, pagination completeness and crash/retry behavior.
+- Validate business-specific arrangements, calendars and overtime treatment
+  against fixed examples. The included thresholds are a stated calculation
+  policy, not a certificate of statutory payroll compliance.
+- Implement application authorization, review screens, retention and import
+  provenance, then reconcile representative adopted data.
+- Review and benchmark the exact release artifact.
+
+A full HR/payroll application also needs employee lifecycle, entitlement balances,
+localized money calculations and statutory workflows. These remain outside the
+scope documented in SCOPE.md.

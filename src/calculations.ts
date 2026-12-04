@@ -1,0 +1,77 @@
+import { calculateWork, requiredContext, calculationInputKey } from './accounting.js';
+import type { Entity, WorkCalculation, WorkFacts, WorkQuery } from './model.js';
+import type { Session, Runner } from './session.js';
+import { addLocalDays, localDateAt } from './time.js';
+import { assertInterval, assertText } from './validation.js';
+function merge<T extends Entity>(first: readonly T[], second: readonly T[]): T[] {
+  const rows = new Map<string, T>();
+  for (const row of first) rows.set(row.id, row);
+  for (const row of second) rows.set(row.id, row);
+  return [...rows.values()];
+}
+export async function calculateFromStore(
+  session: Session,
+  query: WorkQuery,
+): Promise<WorkCalculation> {
+  assertInterval(query);
+  for (const id of query.personIds) assertText(id, 'personId');
+  const selector = { personIds: query.personIds, engagementIds: query.engagementIds };
+  const arrangements = await session.find('arrangements', selector);
+  const policies = await session.find('policies', {
+    ids: [...new Set(arrangements.map((row) => row.policyId))],
+  });
+  const calendars = await session.find('calendars', {
+    ids: [...new Set(arrangements.map((row) => row.calendarId))],
+  });
+  const context = requiredContext({ query, arrangements, policies });
+  const physicalAssignments = await session.find('assignments', { ...selector, overlap: context });
+  // Include roster-date attribution even when a segment starts on a later physical day.
+  // One UTC day either side covers every IANA local date; the engine applies exact zones.
+  const rosterAssignments = await session.find('assignments', {
+    ...selector,
+    rosterDateRange: {
+      startDate: addLocalDays(localDateAt(query.startMs, 'UTC'), -1),
+      endDate: addLocalDays(localDateAt(query.endMs - 1, 'UTC'), 2),
+    },
+  });
+  const assignments = merge(physicalAssignments, rosterAssignments);
+  const physicalRecords = await session.find('records', { ...selector, overlap: context });
+  const eventsInContext = await session.find('events', { ...selector, overlap: context });
+  const eventOwners = await session.find('records', {
+    eventIds: eventsInContext.map((event) => event.id),
+    ...selector,
+  });
+  const records = merge(physicalRecords, eventOwners);
+  const eventIds = new Set<string>();
+  for (const record of records) for (const id of record.evidence.eventIds ?? []) eventIds.add(id);
+  const linkedEvents = await session.find('events', { ...selector, ids: [...eventIds] });
+  const events = merge(eventsInContext, linkedEvents);
+  const exceptions = await session.find('exceptions', { ...selector, overlap: context });
+  // Templates/catalogue definitions do not alter already recorded physical facts.
+  const facts: WorkFacts = {
+    activities: [],
+    patterns: [],
+    calendars,
+    policies,
+    arrangements,
+    assignments,
+    events,
+    records,
+    exceptions,
+  };
+  return calculateWork({ facts, query, context });
+}
+export function timeResource(runner: Runner) {
+  return {
+    calculate(query: WorkQuery) {
+      return calculateFromStore(runner.session(), query);
+    },
+    async summarize(query: WorkQuery) {
+      return (await calculateFromStore(runner.session(), query)).summaries;
+    },
+    async entries(query: WorkQuery) {
+      return (await calculateFromStore(runner.session(), query)).entries;
+    },
+  };
+}
+export { calculationInputKey };

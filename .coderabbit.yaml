@@ -1,0 +1,17 @@
+language: en-US
+reviews:
+  profile: chill
+  high_level_summary_in_walkthrough: true
+  auto_review:
+    enabled: true
+    drafts: true
+    base_branches:
+      - '^premaster$'
+  path_instructions:
+    - path: 'src/**'
+      instructions: >-
+        Review the current prerelease contract in DOMAIN.md, API.md and STORAGE.md.
+        Inputs are correctly typed immutable plain data. Focus on domain arithmetic,
+        temporal boundaries, evidence provenance and storage consistency. No earlier
+        production contract exists; do not propose compatibility shims or defenses
+        for mutation of readonly inputs, class instances, Proxies or getters.
