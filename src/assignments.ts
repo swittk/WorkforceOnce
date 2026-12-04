@@ -22,6 +22,14 @@ function assignment(input: AssignmentInput): CreateInput<WorkAssignment> {
     state: input.state ?? 'draft',
   };
 }
+/** Move existing planned breaks by the same physical offset as the assignment. */
+function shiftedBreaks(breaks: readonly BreakInterval[], delta: number): BreakInterval[] {
+  const result: BreakInterval[] = [];
+  for (const pause of breaks) {
+    result.push({ startMs: pause.startMs + delta, endMs: pause.endMs + delta, paid: pause.paid });
+  }
+  return result;
+}
 function editable(value: WorkAssignment): void {
   if (value.state === 'cancelled')
     throw new WorkforceError('INVALID_TRANSITION', 'Cancelled assignments cannot be changed.');
@@ -77,9 +85,7 @@ export function assignmentResource(runner: Runner) {
           const old = await session.get('assignments', input.id);
           editable(old);
           const delta = input.startMs - old.startMs;
-          const breaks =
-            input.breaks ??
-            old.breaks.map((b) => ({ ...b, startMs: b.startMs + delta, endMs: b.endMs + delta }));
+          const breaks = input.breaks ?? shiftedBreaks(old.breaks, delta);
           return session.revise('assignments', old, input.expectedRevision, {
             ...dataOf(old),
             startMs: input.startMs,
@@ -140,13 +146,7 @@ export function assignmentResource(runner: Runner) {
           endMs: input.endMs,
           rosterDate: input.rosterDate,
           state: 'draft',
-          breaks:
-            input.breaks ??
-            source.breaks.map((b) => ({
-              ...b,
-              startMs: b.startMs + delta,
-              endMs: b.endMs + delta,
-            })),
+          breaks: input.breaks ?? shiftedBreaks(source.breaks, delta),
         });
       });
     },

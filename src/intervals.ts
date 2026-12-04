@@ -26,9 +26,9 @@ export function overlaps(left: Interval, right: Interval): boolean {
 
 /** Merge overlap and adjacency without changing the caller's ordering. */
 export function unionIntervals(intervals: readonly Interval[]): Interval[] {
-  const ordered = intervals
-    .filter((interval) => interval.startMs < interval.endMs)
-    .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+  const ordered: Interval[] = [];
+  for (const interval of intervals) if (interval.startMs < interval.endMs) ordered.push(interval);
+  ordered.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
   if (ordered.length === 0) return [];
   const result: Interval[] = [];
   let startMs = ordered[0]!.startMs;

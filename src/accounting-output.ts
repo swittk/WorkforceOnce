@@ -36,7 +36,9 @@ export function emptySummary(group: FactGroup): MutableSummary {
   };
 }
 export function sourceIds(spans: readonly TimeSpan[]): string[] {
-  return [...new Set(spans.map((span) => span.source.id))].sort(compareText);
+  const ids = new Set<string>();
+  for (const span of spans) ids.add(span.source.id);
+  return [...ids].sort(compareText);
 }
 export function makeEntry(
   group: FactGroup,
@@ -50,8 +52,10 @@ export function makeEntry(
 ): WorkEntry {
   const codes = new Set(metadata.codes),
     activities = new Set<string>(),
-    locations = new Set<string>();
+    locations = new Set<string>(),
+    ids = new Set<string>();
   for (const { source } of spans) {
+    ids.add(source.id);
     if ('classificationCodes' in source)
       for (const code of source.classificationCodes) codes.add(code);
     if ('code' in source) codes.add(source.code);
@@ -73,7 +77,7 @@ export function makeEntry(
     codes: [...codes].sort(compareText),
     activityIds: [...activities].sort(compareText),
     locationIds: [...locations].sort(compareText),
-    sourceIds: sourceIds(spans),
+    sourceIds: [...ids].sort(compareText),
     ...(metadata.policy
       ? { policyId: metadata.policy.id, policyRevision: metadata.policy.revision }
       : {}),

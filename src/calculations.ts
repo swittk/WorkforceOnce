@@ -17,12 +17,14 @@ export async function calculateFromStore(
   for (const id of query.personIds) assertText(id, 'personId');
   const selector = { personIds: query.personIds, engagementIds: query.engagementIds };
   const arrangements = await session.find('arrangements', selector);
-  const policies = await session.find('policies', {
-    ids: [...new Set(arrangements.map((row) => row.policyId))],
-  });
-  const calendars = await session.find('calendars', {
-    ids: [...new Set(arrangements.map((row) => row.calendarId))],
-  });
+  const policyIds = new Set<string>();
+  const calendarIds = new Set<string>();
+  for (const row of arrangements) {
+    policyIds.add(row.policyId);
+    calendarIds.add(row.calendarId);
+  }
+  const policies = await session.find('policies', { ids: [...policyIds] });
+  const calendars = await session.find('calendars', { ids: [...calendarIds] });
   const context = requiredContext({ query, arrangements, policies });
   const physicalAssignments = await session.find('assignments', { ...selector, overlap: context });
   // Include roster-date attribution even when a segment starts on a later physical day.
@@ -37,8 +39,10 @@ export async function calculateFromStore(
   const assignments = merge(physicalAssignments, rosterAssignments);
   const physicalRecords = await session.find('records', { ...selector, overlap: context });
   const eventsInContext = await session.find('events', { ...selector, overlap: context });
+  const contextEventIds: string[] = [];
+  for (const event of eventsInContext) contextEventIds.push(event.id);
   const eventOwners = await session.find('records', {
-    eventIds: eventsInContext.map((event) => event.id),
+    eventIds: contextEventIds,
     ...selector,
   });
   const records = merge(physicalRecords, eventOwners);

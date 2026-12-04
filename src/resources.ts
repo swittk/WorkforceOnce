@@ -93,14 +93,12 @@ export async function validateReferences<K extends Table>(
     const row = value as CreateInput<Tables['arrangements']>;
     await session.get('calendars', row.calendarId);
     await session.get('policies', row.policyId);
-    const others = new Map(
-      (
-        await session.find('arrangements', {
-          personIds: [row.personId],
-          engagementIds: [row.engagementId],
-        })
-      ).map((x) => [x.id, x]),
-    );
+    const others = new Map<string, Tables['arrangements']>();
+    for (const existing of await session.find('arrangements', {
+      personIds: [row.personId],
+      engagementIds: [row.engagementId],
+    }))
+      others.set(existing.id, existing);
     for (const change of session.changes)
       if (change.table === 'arrangements') others.set(change.value.id, change.value);
     for (const other of others.values()) {
@@ -108,8 +106,8 @@ export async function validateReferences<K extends Table>(
         other.id !== row.id &&
         other.personId === row.personId &&
         other.engagementId === row.engagementId &&
-        row.effectiveFrom < (other.effectiveTo ?? '9999-12-31') &&
-        other.effectiveFrom < (row.effectiveTo ?? '9999-12-31')
+        (other.effectiveTo === undefined || row.effectiveFrom < other.effectiveTo) &&
+        (row.effectiveTo === undefined || other.effectiveFrom < row.effectiveTo)
       ) {
         throw new WorkforceError(
           'INVALID_RECORD',

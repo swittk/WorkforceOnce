@@ -16,7 +16,10 @@ export interface TimeSlice extends Interval {
 type Event = { time: number; span?: TimeSpan; add: boolean };
 
 /** A boundary sweep; running cost depends on input changes, never elapsed minutes. */
-export function sweepTime(spans: readonly TimeSpan[], cuts: readonly number[]): TimeSlice[] {
+export function* sweepTime(
+  spans: readonly TimeSpan[],
+  cuts: readonly number[],
+): IterableIterator<TimeSlice> {
   const events: Event[] = [];
   for (const span of spans) {
     events.push({ time: span.startMs, span, add: true }, { time: span.endMs, span, add: false });
@@ -29,7 +32,6 @@ export function sweepTime(spans: readonly TimeSpan[], cuts: readonly number[]): 
   const expected = new Set<TimeSpan>(),
     exceptions = new Set<TimeSpan>();
   const sets = { work, standby, break: breaks, expected, exception: exceptions };
-  const result: TimeSlice[] = [];
   let i = 0;
   while (i < events.length) {
     const startMs = events[i]!.time;
@@ -48,7 +50,7 @@ export function sweepTime(spans: readonly TimeSpan[], cuts: readonly number[]): 
       !(work.size || standby.size || breaks.size || expected.size || exceptions.size)
     )
       continue;
-    result.push({
+    yield {
       startMs,
       endMs,
       work: [...work],
@@ -56,9 +58,8 @@ export function sweepTime(spans: readonly TimeSpan[], cuts: readonly number[]): 
       breaks: [...breaks],
       expected: [...expected],
       exceptions: [...exceptions],
-    });
+    };
   }
-  return result;
 }
 
 export function overlap(a: Interval, b: Interval): Interval | undefined {

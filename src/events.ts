@@ -61,13 +61,18 @@ export interface EventReconciliation {
 export function reconcileWorkEvents(events: readonly WorkEvent[]): EventReconciliation {
   if (!events.length) return { records: [], issues: [] };
   const first = events[0]!;
-  if (events.some((e) => e.personId !== first.personId || e.engagementId !== first.engagementId))
-    throw new WorkforceError('INVALID_RECORD', 'Reconcile one person and engagement at a time.');
-  if (new Set(events.map((e) => e.id)).size !== events.length)
-    throw new WorkforceError('INVALID_RECORD', 'Event selection contains duplicate identities.');
+  const seen = new Set<string>();
+  for (const event of events) {
+    if (event.personId !== first.personId || event.engagementId !== first.engagementId)
+      throw new WorkforceError('INVALID_RECORD', 'Reconcile one person and engagement at a time.');
+    if (seen.has(event.id))
+      throw new WorkforceError('INVALID_RECORD', 'Event selection contains duplicate identities.');
+    seen.add(event.id);
+  }
   const rank = { 'break-end': 0, 'check-out': 1, 'check-in': 2, 'break-start': 3 };
   const sorted = [...events].sort(
-    (a, b) => a.atMs - b.atMs || rank[a.type] - rank[b.type] || a.id.localeCompare(b.id),
+    (a, b) =>
+      a.atMs - b.atMs || rank[a.type] - rank[b.type] || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
   const records: CreateInput<WorkRecord>[] = [];
   const issues: WorkIssue[] = [];

@@ -72,7 +72,8 @@ export function requiredContext(input: {
   const { query } = input;
   assertInterval(query);
   const selected = selector(query);
-  const policies = new Map(input.policies.map((policy) => [policy.id, policy]));
+  const policies = new Map<string, WorkTimePolicy>();
+  for (const policy of input.policies) policies.set(policy.id, policy);
   let startMs = query.startMs;
   let endMs = query.endMs;
   for (const arrangement of input.arrangements) {
@@ -116,13 +117,12 @@ export function collectGroups(
   const usedPolicies = new Set<string>();
   const usedCalendars = new Set<string>();
   const recordedEvents = new Set<string>();
-  const contextEventIds = new Set(
-    facts.events
-      .filter(
-        (event) => selected(event) && event.atMs >= context.startMs && event.atMs < context.endMs,
-      )
-      .map((event) => event.id),
-  );
+  const contextEventIds = new Set<string>();
+  for (const event of facts.events) {
+    if (selected(event) && event.atMs >= context.startMs && event.atMs < context.endMs) {
+      contextEventIds.add(event.id);
+    }
+  }
   const groupFor = (value: { personId: string; engagementId: string }): FactGroup => {
     const key = JSON.stringify([value.personId, value.engagementId]);
     let group = groups.get(key);
@@ -225,6 +225,10 @@ export function collectGroups(
  * relevant fact set to detect late insertions as well as changed revisions.
  */
 export function calculationInputKey(result: WorkCalculation): string {
+  const inputs = [...result.inputs];
+  inputs.sort((a, b) => compareText(a.table, b.table) || compareText(a.id, b.id));
+  const revisions: [FactTable, string, number][] = [];
+  for (const value of inputs) revisions.push([value.table, value.id, value.revision]);
   return JSON.stringify([
     'workforceonce-accounting-v1',
     [
@@ -236,8 +240,6 @@ export function calculationInputKey(result: WorkCalculation): string {
         : null,
     ],
     [result.context.startMs, result.context.endMs],
-    [...result.inputs]
-      .sort((a, b) => compareText(a.table, b.table) || compareText(a.id, b.id))
-      .map((value) => [value.table, value.id, value.revision]),
+    revisions,
   ]);
 }

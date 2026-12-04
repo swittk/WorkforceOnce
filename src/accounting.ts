@@ -130,23 +130,25 @@ function calculateGroup(
   const issues: WorkIssue[] = [...prepared.issues, ...calendar.issues];
   const days = new Map<string, number>();
   const weeks = new Map<string, number>();
-  const expectedArrangements = group.arrangements.filter((value) =>
-    overlaps(arrangementRange(value), query),
-  );
-  if (
-    expectedArrangements.length &&
-    expectedArrangements.every((value) => value.expectation.kind === 'weekly')
-  ) {
-    const expectations = new Set(
-      expectedArrangements.map((value) =>
-        value.expectation.kind === 'weekly' ? value.expectation.minutes : 0,
-      ),
-    );
-    if (expectations.size === 1) summary.expectedWeeklyMinutes = [...expectations][0]!;
+  let expectedWeeklyMinutes: number | undefined;
+  let consistentWeeklyExpectation = true;
+  for (const value of group.arrangements) {
+    if (!overlaps(arrangementRange(value), query)) continue;
+    if (
+      value.expectation.kind !== 'weekly' ||
+      (expectedWeeklyMinutes !== undefined && expectedWeeklyMinutes !== value.expectation.minutes)
+    ) {
+      consistentWeeklyExpectation = false;
+      break;
+    }
+    expectedWeeklyMinutes = value.expectation.minutes;
   }
-  summary.assignmentCount = group.assignments.filter((assignment) =>
-    overlaps(calendars.day(assignment.rosterDate, assignment.timeZone), query),
-  ).length;
+  if (consistentWeeklyExpectation && expectedWeeklyMinutes !== undefined)
+    summary.expectedWeeklyMinutes = expectedWeeklyMinutes;
+  for (const assignment of group.assignments) {
+    if (overlaps(calendars.day(assignment.rosterDate, assignment.timeZone), query))
+      summary.assignmentCount++;
+  }
 
   const issue = (
     code: string,
@@ -180,33 +182,35 @@ function calculateGroup(
     addEntry(summary, entry);
   };
   let calendarCursor = 0;
-  const cuts = calendar.segments.flatMap((segment) => [segment.startMs, segment.endMs]);
+  const cuts: number[] = [];
+  for (const segment of calendar.segments) cuts.push(segment.startMs, segment.endMs);
   for (const slice of sweepTime(prepared.spans, cuts)) {
     while (calendar.segments[calendarCursor]!.endMs <= slice.startMs) calendarCursor++;
     const metadata = calendar.segments[calendarCursor]!;
     const clipped = overlap(slice, query);
-    const allSources = [
-      ...slice.work,
-      ...slice.standby,
-      ...slice.breaks,
-      ...slice.expected,
-      ...slice.exceptions,
-    ];
-    for (const code of metadata.problems) {
-      issues.push({
-        code,
-        severity: 'blocking',
-        message: problemMessages[code]!,
-        personId: group.personId,
-        engagementId: group.engagementId,
-        sourceIds: [
-          ...new Set([
-            ...sourceIds(allSources),
-            ...(metadata.arrangement ? [metadata.arrangement.id] : []),
-          ]),
-        ],
-        interval: { startMs: slice.startMs, endMs: slice.endMs },
-      });
+    if (metadata.problems.length) {
+      const ids = new Set<string>();
+      for (const spans of [
+        slice.work,
+        slice.standby,
+        slice.breaks,
+        slice.expected,
+        slice.exceptions,
+      ])
+        for (const span of spans) ids.add(span.source.id);
+      if (metadata.arrangement) ids.add(metadata.arrangement.id);
+      const problemSourceIds = [...ids].sort(compareText);
+      for (const code of metadata.problems) {
+        issues.push({
+          code,
+          severity: 'blocking',
+          message: problemMessages[code]!,
+          personId: group.personId,
+          engagementId: group.engagementId,
+          sourceIds: problemSourceIds,
+          interval: { startMs: slice.startMs, endMs: slice.endMs },
+        });
+      }
     }
     if (clipped) {
       const duration = clipped.endMs - clipped.startMs;
@@ -280,8 +284,14 @@ function calculateGroup(
     if (slice.standby.length) emit(slice, metadata, slice.standby, 'standby', null, false, false);
     // Simultaneous active evidence takes precedence over break evidence.
     if (slice.breaks.length && !slice.work.length) {
-      const paid = slice.breaks.some((span) => span.paid);
-      const conflict = paid && slice.breaks.some((span) => !span.paid);
+      let paid = false;
+      let unpaid = false;
+      for (const span of slice.breaks) {
+        if (span.paid) paid = true;
+        else unpaid = true;
+        if (paid && unpaid) break;
+      }
+      const conflict = paid && unpaid;
       if (conflict)
         issue(
           'break-treatment-conflict',
@@ -300,11 +310,20 @@ function calculateGroup(
       );
     }
     if (slice.exceptions.length) {
-      const exceptions = slice.exceptions.map((span) => span.source as WorkException);
-      const treatments = new Set(
-        exceptions.map((value) => JSON.stringify([value.type, value.code, value.paid])),
-      );
-      if (treatments.size > 1)
+      const exception = slice.exceptions[0]!.source as WorkException;
+      let conflictingTreatment = false;
+      for (let index = 1; index < slice.exceptions.length; index++) {
+        const value = slice.exceptions[index]!.source as WorkException;
+        if (
+          value.type !== exception.type ||
+          value.code !== exception.code ||
+          value.paid !== exception.paid
+        ) {
+          conflictingTreatment = true;
+          break;
+        }
+      }
+      if (conflictingTreatment)
         issue(
           'overlapping-exceptions',
           'Overlapping exceptions have different codes or treatment and need reconciliation.',
@@ -318,8 +337,7 @@ function calculateGroup(
           [...slice.work, ...slice.exceptions],
           slice,
         );
-      if (!slice.work.length && treatments.size === 1) {
-        const exception = exceptions[0]!;
+      if (!slice.work.length && !conflictingTreatment) {
         emit(
           slice,
           metadata,
@@ -332,7 +350,8 @@ function calculateGroup(
       }
     }
   }
-  issues.push(...latenessIssues(group, prepared, calendar.segments, context));
+  for (const problem of latenessIssues(group, prepared, calendar.segments, context))
+    issues.push(problem);
   return { entries, summary, issues };
 }
 
@@ -366,9 +385,9 @@ export function calculateWork(input: {
   const issues: WorkIssue[] = [];
   for (const group of selected.groups) {
     const result = calculateGroup(group, query, context, calendars);
-    entries.push(...result.entries);
+    for (const entry of result.entries) entries.push(entry);
     summaries.push(result.summary);
-    issues.push(...result.issues);
+    for (const problem of result.issues) issues.push(problem);
   }
   entries.sort(
     (a, b) =>

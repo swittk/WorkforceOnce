@@ -43,12 +43,14 @@ export function validateLocalSegment(segment: LocalSegment): void {
   const end = localPosition(segment.endMinute, segment.endDayOffset);
   if (end <= start)
     throw new WorkforceError('INVALID_RECORD', 'A local segment must end after its start.');
-  const breaks = (segment.breaks ?? [])
-    .map((item) => ({
+  const breaks: { start: number; end: number }[] = [];
+  for (const item of segment.breaks ?? []) {
+    breaks.push({
       start: localPosition(item.startMinute, item.startDayOffset),
       end: localPosition(item.endMinute, item.endDayOffset),
-    }))
-    .sort((a, b) => a.start - b.start);
+    });
+  }
+  breaks.sort((a, b) => a.start - b.start);
   let previousEnd = start;
   for (const item of breaks) {
     if (item.start < previousEnd || item.end <= item.start || item.end > end) {
@@ -196,32 +198,32 @@ export function expandWorkPattern(
       const segment = segments[index]!;
       const interval = resolveSegmentInterval(pattern, date, segment, window);
       if (!interval) continue;
-      const breaks = (segment.breaks ?? [])
-        .map((item) => {
-          const result = {
-            startMs: resolveLocalDateTime({
-              date: addLocalDays(date, item.startDayOffset),
-              minute: item.startMinute,
-              timeZone: pattern.timeZone,
-              disambiguation: pattern.disambiguation,
-            }),
-            endMs: resolveLocalDateTime({
-              date: addLocalDays(date, item.endDayOffset),
-              minute: item.endMinute,
-              timeZone: pattern.timeZone,
-              disambiguation: pattern.disambiguation,
-            }),
-            paid: item.paid,
-          };
-          assertInterval(result);
-          if (result.startMs < interval.startMs || result.endMs > interval.endMs)
-            throw new WorkforceError(
-              'INVALID_RECORD',
-              'A resolved break must remain inside its assignment.',
-            );
-          return result;
-        })
-        .sort((a, b) => a.startMs - b.startMs);
+      const breaks: { startMs: number; endMs: number; paid: boolean }[] = [];
+      for (const item of segment.breaks ?? []) {
+        const result = {
+          startMs: resolveLocalDateTime({
+            date: addLocalDays(date, item.startDayOffset),
+            minute: item.startMinute,
+            timeZone: pattern.timeZone,
+            disambiguation: pattern.disambiguation,
+          }),
+          endMs: resolveLocalDateTime({
+            date: addLocalDays(date, item.endDayOffset),
+            minute: item.endMinute,
+            timeZone: pattern.timeZone,
+            disambiguation: pattern.disambiguation,
+          }),
+          paid: item.paid,
+        };
+        assertInterval(result);
+        if (result.startMs < interval.startMs || result.endMs > interval.endMs)
+          throw new WorkforceError(
+            'INVALID_RECORD',
+            'A resolved break must remain inside its assignment.',
+          );
+        breaks.push(result);
+      }
+      breaks.sort((a, b) => a.startMs - b.startMs);
       for (let b = 1; b < breaks.length; b++) {
         if (breaks[b]!.startMs < breaks[b - 1]!.endMs)
           throw new WorkforceError('INVALID_RECORD', 'Resolved breaks must not overlap.');

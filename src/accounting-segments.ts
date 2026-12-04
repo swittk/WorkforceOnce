@@ -58,8 +58,10 @@ export function prepareGroup(group: FactGroup, context: Interval): PreparedGroup
     if (assignment.kind !== 'active') continue;
     const pieces = clipIntervals(subtractIntervals([assignment], assignment.breaks), context);
     expectedByAssignment.set(assignment.id, pieces);
-    expected.push(...pieces);
-    for (const piece of pieces) spans.push({ ...piece, kind: 'expected', source: assignment });
+    for (const piece of pieces) {
+      expected.push(piece);
+      spans.push({ ...piece, kind: 'expected', source: assignment });
+    }
   }
 
   for (const record of group.records) {
@@ -96,8 +98,10 @@ export function prepareGroup(group: FactGroup, context: Interval): PreparedGroup
     checkBreaks(record.breaks, physical);
     const pieces = clipIntervals(subtractIntervals([physical], record.breaks), context);
     const kind = record.kind === 'active' ? 'work' : 'standby';
-    for (const piece of pieces) spans.push({ ...piece, kind, source: record });
-    if (kind === 'work') actual.push(...pieces);
+    for (const piece of pieces) {
+      spans.push({ ...piece, kind, source: record });
+      if (kind === 'work') actual.push(piece);
+    }
     for (const pause of record.breaks) {
       const piece = overlap(pause, context);
       if (piece) spans.push({ ...piece, kind: 'break', source: record, paid: pause.paid });
@@ -122,9 +126,10 @@ export function prepareGroup(group: FactGroup, context: Interval): PreparedGroup
         relevant,
       );
     }
-    exceptionCoverage.push(...pieces);
-    for (const piece of pieces)
+    for (const piece of pieces) {
+      exceptionCoverage.push(piece);
       spans.push({ ...piece, kind: 'exception', source: exception, paid: exception.paid });
+    }
   }
   for (const event of group.events) {
     if (!reconciled.has(event.id)) {

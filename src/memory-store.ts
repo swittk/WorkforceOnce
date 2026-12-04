@@ -43,51 +43,62 @@ function occurrenceOf(value: Value): string | undefined {
 function token(scopeId: string, scope: ScopeState): string {
   return JSON.stringify([scopeId, scope.generation]);
 }
-function matches(value: Value, query: StoreQuery): boolean {
-  if (query.afterId !== undefined && value.id <= query.afterId) return false;
-  if (query.ids && !query.ids.includes(value.id)) return false;
-  if (query.personIds && (!('personId' in value) || !query.personIds.includes(value.personId)))
-    return false;
-  if (
-    query.engagementIds &&
-    (!('engagementId' in value) || !query.engagementIds.includes(value.engagementId))
-  )
-    return false;
-  if (
-    query.source &&
-    sourceKey(sourceOf(value) ?? { system: '', id: '' }) !== sourceKey(query.source)
-  )
-    return false;
-  if (
-    query.rosterDateRange &&
-    (!('rosterDate' in value) ||
-      !value.rosterDate ||
-      value.rosterDate < query.rosterDateRange.startDate ||
-      value.rosterDate >= query.rosterDateRange.endDate)
-  )
-    return false;
-  if (query.eventIds && !eventIdsOf(value).some((id) => query.eventIds!.includes(id))) return false;
-  if (
-    query.patternId !== undefined &&
-    (!('patternId' in value) || value.patternId !== query.patternId)
-  )
-    return false;
-  if (query.overlap) {
-    const { startMs, endMs } = query.overlap;
-    if ('startMs' in value)
-      return value.startMs < endMs && (value.endMs === null || value.endMs > startMs);
-    if ('atMs' in value) return value.atMs >= startMs && value.atMs < endMs;
-    if ('period' in value) {
-      const p = value.period;
-      const a =
-        p.kind === 'interval' ? p.startMs : localDayInterval(p.startDate, p.timeZone).startMs;
-      const b = p.kind === 'interval' ? p.endMs : localDayInterval(p.endDate, p.timeZone).startMs;
-      return a < endMs && b > startMs;
+function prepareSelector(query: StoreQuery) {
+  const ids = query.ids && new Set(query.ids);
+  const people = query.personIds && new Set(query.personIds);
+  const engagements = query.engagementIds && new Set(query.engagementIds);
+  const events = query.eventIds && new Set(query.eventIds);
+  const source = query.source && sourceKey(query.source);
+  const matches = (value: Value): boolean => {
+    if (query.afterId !== undefined && value.id <= query.afterId) return false;
+    if (ids && !ids.has(value.id)) return false;
+    if (people && (!('personId' in value) || !people.has(value.personId))) return false;
+    if (engagements && (!('engagementId' in value) || !engagements.has(value.engagementId)))
+      return false;
+    if (source !== undefined) {
+      const actual = sourceOf(value);
+      if (!actual || sourceKey(actual) !== source) return false;
     }
-    if ('snapshot' in value)
-      return value.snapshot.query.startMs < endMs && value.snapshot.query.endMs > startMs;
-  }
-  return true;
+    if (
+      query.rosterDateRange &&
+      (!('rosterDate' in value) ||
+        !value.rosterDate ||
+        value.rosterDate < query.rosterDateRange.startDate ||
+        value.rosterDate >= query.rosterDateRange.endDate)
+    )
+      return false;
+    if (events) {
+      let found = false;
+      for (const id of eventIdsOf(value))
+        if (events.has(id)) {
+          found = true;
+          break;
+        }
+      if (!found) return false;
+    }
+    if (
+      query.patternId !== undefined &&
+      (!('patternId' in value) || value.patternId !== query.patternId)
+    )
+      return false;
+    if (query.overlap) {
+      const { startMs, endMs } = query.overlap;
+      if ('startMs' in value)
+        return value.startMs < endMs && (value.endMs === null || value.endMs > startMs);
+      if ('atMs' in value) return value.atMs >= startMs && value.atMs < endMs;
+      if ('period' in value) {
+        const p = value.period;
+        const a =
+          p.kind === 'interval' ? p.startMs : localDayInterval(p.startDate, p.timeZone).startMs;
+        const b = p.kind === 'interval' ? p.endMs : localDayInterval(p.endDate, p.timeZone).startMs;
+        return a < endMs && b > startMs;
+      }
+      if ('snapshot' in value)
+        return value.snapshot.query.startMs < endMs && value.snapshot.query.endMs > startMs;
+    }
+    return true;
+  };
+  return { ids, people, events, source, matches };
 }
 function addIndex(map: Map<string, Set<string>>, key: string, id: string): void {
   let set = map.get(key);
@@ -163,21 +174,22 @@ export function createMemoryStore(): WorkforceStore {
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10000) {
           throw new WorkforceError('LIMIT_EXCEEDED', 'Read limit must be between 1 and 10000.');
         }
+        const selector = prepareSelector(query);
         let ids: Iterable<string>;
-        if (query.ids) ids = new Set(query.ids);
-        else if (query.source) {
-          const id = table.sources.get(sourceKey(query.source));
+        if (selector.ids) ids = selector.ids;
+        else if (selector.source !== undefined) {
+          const id = table.sources.get(selector.source);
           ids = id === undefined ? [] : [id];
-        } else if (query.eventIds) {
+        } else if (selector.events) {
           const selected = new Set<string>();
-          for (const eventId of query.eventIds) {
+          for (const eventId of selector.events) {
             const id = table.eventOwners.get(eventId);
             if (id !== undefined) selected.add(id);
           }
           ids = selected;
-        } else if (query.personIds) {
+        } else if (selector.people) {
           const selected = new Set<string>();
-          for (const person of query.personIds)
+          for (const person of selector.people)
             for (const id of table.people.get(person) ?? []) selected.add(id);
           ids = selected;
         } else if (query.patternId !== undefined) ids = table.patterns.get(query.patternId) ?? [];
@@ -185,7 +197,7 @@ export function createMemoryStore(): WorkforceStore {
         const found: Entity[] = [];
         for (const id of ids) {
           const row = table.rows.get(id);
-          if (row && matches(row, query)) found.push(row);
+          if (row && selector.matches(row)) found.push(row);
         }
         found.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
         const more = found.length > limit;

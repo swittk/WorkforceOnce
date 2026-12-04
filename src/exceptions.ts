@@ -22,7 +22,7 @@ export function exceptionResource(runner: Runner) {
         const old = await session.get('exceptions', input.id);
         if (
           state === 'cancelled'
-            ? !['requested', 'approved'].includes(old.state)
+            ? old.state !== 'requested' && old.state !== 'approved'
             : old.state !== 'requested'
         )
           throw new WorkforceError(

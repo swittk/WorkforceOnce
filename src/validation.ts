@@ -76,7 +76,7 @@ export function validateEntity<K extends Table>(table: K, entity: Tables[K]): vo
       if (row.week.length !== 7)
         throw new WorkforceError('INVALID_POLICY', 'Calendar must define seven weekdays.');
       for (const day of row.week)
-        if (!['workday', 'rest-day', 'holiday'].includes(day))
+        if (day !== 'workday' && day !== 'rest-day' && day !== 'holiday')
           throw new WorkforceError('INVALID_POLICY', 'Unknown calendar day kind.');
       for (const date of Object.keys(row.overrides)) assertDate(date);
       break;

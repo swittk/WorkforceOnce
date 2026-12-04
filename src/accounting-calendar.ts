@@ -55,8 +55,10 @@ export class CalendarIndex {
   private readonly checkedCalendars = new Set<string>();
 
   constructor(facts: WorkFacts) {
-    this.policies = new Map(facts.policies.map((policy) => [policy.id, policy]));
-    this.calendars = new Map(facts.calendars.map((calendar) => [calendar.id, calendar]));
+    this.policies = new Map();
+    this.calendars = new Map();
+    for (const policy of facts.policies) this.policies.set(policy.id, policy);
+    for (const calendar of facts.calendars) this.calendars.set(calendar.id, calendar);
   }
 
   day(date: LocalDate, zone: string): Interval {
@@ -228,32 +230,38 @@ export function buildCalendar(
     if (i === events.length) break;
     const endMs = events[i]!.time;
     if (startMs >= endMs) continue;
-    const available = [...active].sort((a, b) => compareText(a.arrangement.id, b.arrangement.id));
-    const chosen = available[0];
+    let chosen: DayFragment | undefined;
+    for (const fragment of active) {
+      if (!chosen || compareText(fragment.arrangement.id, chosen.arrangement.id) < 0)
+        chosen = fragment;
+    }
     const arrangement = chosen?.arrangement;
     const policy = chosen?.policy;
     const localDate = chosen?.localDate ?? localDateAt(startMs, 'UTC');
     const dayKind = chosen?.dayKind ?? 'workday';
     const problems: string[] = [];
     if (!arrangement) problems.push('missing-arrangement');
-    if (available.length > 1) problems.push('overlapping-arrangements');
+    if (active.size > 1) problems.push('overlapping-arrangements');
     if (arrangement && !policy) problems.push('missing-policy');
     if (arrangement && !chosen?.calendar) problems.push('missing-calendar');
     const minute =
       arrangement && policy?.windows.length
         ? localDateTimeAt(startMs, arrangement.timeZone).minute
         : 0;
-    const codes =
-      policy?.windows
-        .filter(
-          (window) =>
-            (!window.dayKinds || window.dayKinds.includes(dayKind)) &&
-            (window.startMinute < window.endMinute
-              ? minute >= window.startMinute && minute < window.endMinute
-              : minute >= window.startMinute || minute < window.endMinute),
-        )
-        .map((window) => window.code)
-        .sort(compareText) ?? [];
+    const codes: string[] = [];
+    if (policy) {
+      for (const window of policy.windows) {
+        if (window.dayKinds && !window.dayKinds.includes(dayKind)) continue;
+        if (
+          window.startMinute < window.endMinute
+            ? minute >= window.startMinute && minute < window.endMinute
+            : minute >= window.startMinute || minute < window.endMinute
+        ) {
+          codes.push(window.code);
+        }
+      }
+      codes.sort(compareText);
+    }
     const segment: CalendarSegment = {
       startMs,
       endMs,

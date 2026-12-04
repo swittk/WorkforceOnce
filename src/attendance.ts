@@ -201,10 +201,12 @@ export function attendanceResource(runner: Runner) {
         input,
         async (session) => {
           const events = await session.find('events', { ids: input.eventIds });
-          if (events.length !== new Set(input.eventIds).size)
+          const selectedEventIds = new Set(input.eventIds);
+          if (events.length !== selectedEventIds.size)
             throw new WorkforceError('NOT_FOUND', 'An event in the selection does not exist.');
           const result = reconcileWorkEvents(events);
-          const nextById = new Map(result.records.map((value) => [value.id, value]));
+          const nextById = new Map<string, CreateInput<WorkRecord>>();
+          for (const value of result.records) nextById.set(value.id, value);
           const owners = await session.find('records', { eventIds: input.eventIds });
           for (const owner of owners) {
             const next = nextById.get(owner.id);
@@ -213,7 +215,8 @@ export function attendanceResource(runner: Runner) {
                 'INVALID_TRANSITION',
                 'An event already belongs to attendance that must be corrected explicitly.',
               );
-            if (owner.evidence.eventIds?.some((id) => !next.evidence.eventIds?.includes(id)))
+            const nextEventIds = new Set(next.evidence.eventIds);
+            if (owner.evidence.eventIds?.some((id) => !nextEventIds.has(id)))
               throw new WorkforceError(
                 'INVALID_RECORD',
                 'Reconciliation must retain every event already used by its record.',
@@ -231,7 +234,7 @@ export function attendanceResource(runner: Runner) {
                 'INVALID_TRANSITION',
                 'Attendance was deliberately corrected or voided; reconcile it manually.',
               );
-            if (old.evidence.eventIds?.some((id) => !input.eventIds.includes(id)))
+            if (old.evidence.eventIds?.some((id) => !selectedEventIds.has(id)))
               throw new WorkforceError(
                 'INVALID_RECORD',
                 'Reconciliation must include every event already used by a record.',
