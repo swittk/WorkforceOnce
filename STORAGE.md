@@ -1,7 +1,13 @@
 # Storage contract
 
-Implement the six WorkforceStore methods: read, command, prepare, write,
-complete and history. Types are exported from the package root and ./storage.
+Choose one WorkforceStore guarantee. Both expose read, command and history.
+
+- Default optimistic: prepare, write and complete.
+- Optional atomic (guarantee: 'atomic'): executeAtomic instead of those three methods.
+
+Types are exported from the package root and ./storage. One facade prepares
+the same ordered CommandPlan for either guarantee. There is no fallback from
+one guarantee to the other after an error.
 
 ## Reads
 
@@ -56,6 +62,34 @@ Reviews retain their exact observed entries and input references. A concurrent
 fact change can make the result stale as soon as it is saved; freshness is
 computed against current relevant facts. Approval is not a scope lock.
 
+## Optional atomic commands
+
+An atomic adapter accepts the same CommandPlan in executeAtomic and returns
+a CompletedCommandReceipt. It checks the command key within the transaction:
+an existing matching command returns its original result, and changed input
+conflicts. Otherwise it applies the same ordered row revision, uniqueness,
+arrangement and evidence checks as the optimistic adapter.
+
+All changed rows, their history and the completed receipt must publish or
+roll back together. Do not persist a pending optimistic plan or run a separate
+optimistic write path. Native bulk writes are permitted if they preserve the
+same ordered invariants. An atomic adapter does not promise arbitrary unique
+key exchanges that would fail those ordered checks.
+
+A known rejected command leaves no partial writes or receipt. A lost or
+ambiguous commit response must throw; retry the exact command identity and
+input to recover a committed result. Never automatically retry it through
+the optimistic path. The atomic adapter returns only completed receipts.
+
+Atomic execution applies to publication of one command, not the preceding
+reads, calculation, unrelated work, or downstream effects. Reviews can still
+become stale during publication. No global generation, scope-wide lock or
+cross-command read snapshot is needed.
+
+createMemoryStore() selects the optimistic reference adapter.
+createMemoryStore({ guarantee: 'atomic' }) selects the atomic reference
+adapter; its synchronous rollback journal is limited to the changed rows.
+
 ## Host responsibilities
 
 - Authorize scope and operation, supply a trustworthy clock and typed plain data.
@@ -64,8 +98,9 @@ computed against current relevant facts. Approval is not a scope lock.
   event ownership even after attendance is voided.
 - Preserve audit, history, command plans and receipts through retention/backup.
 - Retry with unchanged input and command ID; do not silently change revisions.
-- Test interrupted writes, response loss, concurrent unrelated and conflicting
-  mutations, history recovery and exact retry against the actual durable adapter.
+- Test response loss, concurrent unrelated and conflicting mutations, history
+  and exact retry against the actual durable adapter; test interrupted prefixes
+  in optimistic mode or rollback in atomic mode.
 
 The sources selector matches any selected source identity; activityIds,
 locationIds and states select scalar fields. eventIds selects records

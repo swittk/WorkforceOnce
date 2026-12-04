@@ -10,6 +10,12 @@ ID with identical input returns the original result, or resumes its saved plan i
 Corrections take expectedRevision and a nonempty reason. The pre-release
 contract has one current shape, without legacy aliases.
 
+The supplied store chooses its write guarantee. Optimistic persistence is
+the default; an atomic store advertises guarantee: 'atomic' and publishes the
+same command plan transactionally. See [STORAGE.md](STORAGE.md). The facade
+and all calculation semantics are identical. Both guarantee modes use ordinary
+indexed reads.
+
 ## Resources
 
 | Resource                                      | Operations                                                                                                       |
@@ -76,7 +82,7 @@ must still fit. Attendance is unchanged.
 Copy takes explicit new instants and creates a draft with a new identity,
 independent of recurrence/import provenance. Copy to a different person resolves
 that person's engagement rather than borrowing the original one. Swap exchanges
-two assignments' person/engagement owners through a resumable command. A failed second write does not roll back the first.
+two assignments' person/engagement owners through a resumable command. In optimistic mode a failed second write does not roll back the first. An atomic store rolls back the entire command.
 
 ```ts
 const plan = await workforce.assignments.create({
@@ -101,8 +107,9 @@ await workforce.assignments.publishMany({
 createFromActivity returns the concrete physical assignments (one per segment);
 their shared dutyId identifies the logical occurrence. The optional root id
 defaults to a stable command-derived identity. Bulk create and publication use
-batched identity/arrangement lookups and optimistic record writes. Retry an
-interrupted command using the same input and command ID.
+batched identity/arrangement lookups. Optimistic stores write the records in
+order; atomic stores publish the same plan together. Retry an interrupted
+command using the same input and command ID.
 
 Patterns define an original anchor date, daily/weekly cadence, optional interval
 (default one), weekdays, local segments, exclusions and replacement overrides.
@@ -228,7 +235,7 @@ Pages read current records, not a locked scope snapshot.
 WorkforceError has a stable code, including REVISION_CONFLICT, WRITE_INTERRUPTED,
 IDEMPOTENCY_CONFLICT, INVALID_TRANSITION, INCOMPLETE_CONTEXT and REVIEW_BLOCKED.
 These differ from returned calculation issues such as missing attendance.
-WorkforceCommandError includes commandId, confirmedWrites, totalWrites and
+For interrupted optimistic commands, WorkforceCommandError includes commandId, confirmedWrites, totalWrites and
 the original cause. An interrupted write can already be durable, so retry the
 original command rather than create a duplicate.
 
@@ -260,4 +267,4 @@ date uses its physical start. Do not add roster-day counts across overlapping
 sub-day reports or use them as proof of payroll entitlement.
 
 The host authorizes callers and supplies immutable typed plain data. See
-[STORAGE.md](STORAGE.md) for optimistic persistence and recovery requirements.
+[STORAGE.md](STORAGE.md) for both persistence guarantees and recovery requirements.

@@ -83,8 +83,9 @@ Paid breaks can receive credit but remain breaks. Daily overtime is classified
 first; weekly thresholds apply to remaining non-daily-overtime work. Complete
 applicable days/weeks are calculated before clipping to the requested report.
 
-Mutations use optimistic record writes, not a scope-wide transaction. An interrupted
-command resumes its saved plan without duplicating applied revisions. Every
+Mutations default to optimistic record writes; optional atomic command publication
+uses the same plan and domain checks. An interrupted optimistic command resumes
+its saved plan without duplicating applied revisions. Every
 mutation has an actor and command identity. Corrections require a reason
 and expected revision. Approved reviews preserve output and input references.
 Later corrections or inserted facts can make them stale; reopening is explicit.

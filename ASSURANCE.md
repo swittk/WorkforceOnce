@@ -12,7 +12,7 @@ Run npm run check to type-check, build and execute the test corpus. It includes:
 - Interval algebra, overnight work, recurrence anchors, local calendar boundaries,
   daylight-saving gaps/folds and non-hour transitions.
 - Scoped storage selectors, pagination, record revision conflicts, interrupted
-  writes and exact resumption, idempotency receipts, provenance uniqueness and immutable history.
+  writes and exact resumption, atomic rollback, idempotency receipts, provenance uniqueness and immutable history.
 - Complete facade workflows, approval staleness after corrections and late
   insertions, preserved historical reviews and relevant changes during review publication.
 - Event reconciliation, adjacent sessions and deliberate ownership of discarded
@@ -42,7 +42,7 @@ the benchmark excludes durable storage and application network latency.
 - Complete formal lifecycle modeling and executable refinement conformance on
   the exact proposed release source. This draft does not yet contain a TLA+
   suite or claim a formal proof.
-- Qualify the real storage adapter, including concurrent record/key-local writes,
+- Qualify the selected real storage guarantee, including concurrent record/key-local writes,
   indexed pagination, history preservation and crash/retry behavior.
 - Validate business-specific arrangements, calendars and overtime treatment
   against fixed examples. The included thresholds are a stated calculation

@@ -33,7 +33,7 @@ export type StoreChange = {
     readonly value: Tables[K];
   };
 }[Table];
-/** The exact proposed writes and return value, saved once before applying them. */
+/** The exact proposed writes and return value; the optimistic store saves these before applying them. */
 export interface CommandPlan {
   readonly scopeId: string;
   readonly audit: Audit;
@@ -41,33 +41,60 @@ export interface CommandPlan {
   readonly changes: readonly StoreChange[];
   readonly result: unknown;
 }
+/** Durable result of a successfully published command. */
+export interface CompletedCommandReceipt {
+  readonly state: 'complete';
+  readonly payloadKey: string;
+  readonly result: unknown;
+}
 export type CommandReceipt =
   | { readonly state: 'pending'; readonly plan: CommandPlan }
-  | { readonly state: 'complete'; readonly payloadKey: string; readonly result: unknown };
+  | CompletedCommandReceipt;
 export interface HistoricalRevision<T extends Entity = Entity> {
   readonly value: T;
   readonly audit: Audit;
 }
 
-/**
- * Ordinary indexed current-row reads; no scope snapshot or multi-row transaction.
- * prepare must insert-or-return the existing command by scope and command identity.
- * write is record-local compare-and-swap, including uniqueness, nonoverlapping arrangements for the same engagement, and retained raw
- * event ownership. It must recognize an already applied revision by audit command
- * identity, even after a later revision, and recover its historical evidence.
- * An interrupted write may have taken effect. Retry the same command, never
- * blindly repeat a new mutation. A batch can publish a prefix before failure.
- * complete replaces the pending plan with its exact result after all writes.
- * Durable providers use record/key-local exclusion or equivalent single-row
- * conditional writes, and indexed history. No organization-wide writer lock.
- */
-export interface WorkforceStore {
+/** Both write guarantees use ordinary indexed current-row reads and immutable history. */
+interface WorkforceReadStore {
   read(scopeId: string, queries: Readonly<Record<string, StoreQuery>>): Promise<StoreRead>;
+  history(scopeId: string, table: Table, id: string): Promise<readonly HistoricalRevision[]>;
+}
+
+/**
+ * Default guarantee: recoverable ordered record-local writes.
+ * prepare inserts or returns the existing command by scope and command identity.
+ * write checks record revision, uniqueness, nonoverlapping arrangements for the
+ * same engagement and retained raw event ownership. It recognizes an applied
+ * revision by its audit command identity, even after a later correction.
+ * A failed write may already have taken effect. Retry the same saved plan.
+ * complete replaces the pending plan with its exact result after all writes.
+ * No organization-wide writer lock or transactional reads are required.
+ */
+export interface OptimisticWorkforceStore extends WorkforceReadStore {
+  readonly guarantee?: 'optimistic';
   command(scopeId: string, commandId: string): Promise<CommandReceipt | undefined>;
   prepare(plan: CommandPlan): Promise<CommandReceipt>;
   write(scopeId: string, audit: Audit, change: StoreChange): Promise<void>;
   complete(scopeId: string, commandId: string, payloadKey: string): Promise<void>;
-  history(scopeId: string, table: Table, id: string): Promise<readonly HistoricalRevision[]>;
 }
+
+/**
+ * Optional guarantee: one command's ordered record changes, historical revisions
+ * and completed receipt publish atomically. Use the same record revision and
+ * uniqueness rules as optimistic writes. Check the command identity within
+ * the transaction before writing; matching keys return the first result.
+ * A rejected command leaves no partial rows or receipt. An ambiguous commit
+ * response must throw; the caller retries the same command identity.
+ * No pending plans, scope generation, cross-command snapshot or scope lock.
+ */
+export interface AtomicWorkforceStore extends WorkforceReadStore {
+  readonly guarantee: 'atomic';
+  command(scopeId: string, commandId: string): Promise<CompletedCommandReceipt | undefined>;
+  executeAtomic(plan: CommandPlan): Promise<CompletedCommandReceipt>;
+}
+
+/** Choose the host's persistence capability; domain planning is identical. */
+export type WorkforceStore = OptimisticWorkforceStore | AtomicWorkforceStore;
 
 export { assertArrangementDoesNotOverlap } from './validation.js';

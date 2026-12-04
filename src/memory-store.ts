@@ -1,11 +1,16 @@
 import { assertCommandKey } from './commands.js';
 import { WorkforceError } from './errors.js';
-import type { Entity, Table, Tables } from './model.js';
+import type { Audit, Entity, Table, Tables } from './model.js';
 import type {
   CommandReceipt,
   HistoricalRevision,
   StorePage,
   StoreRead,
+  AtomicWorkforceStore,
+  OptimisticWorkforceStore,
+  CompletedCommandReceipt,
+  CommandPlan,
+  StoreChange,
   WorkforceStore,
 } from './storage.js';
 import { assertArrangementDoesNotOverlap } from './validation.js';
@@ -72,13 +77,106 @@ function addIndices(table: TableState, value: Value): void {
     addIndex(table.patterns, value.patternId, value.id);
 }
 
+/** Apply the shared ordered row invariant checks and write synchronously.
+ * Return the previous row (undefined for insertion); null means already applied.
+ */
+function applyWrite(
+  scopeId: string,
+  table: TableState,
+  audit: Audit,
+  change: StoreChange,
+): Value | undefined | null {
+  const value = change.value;
+  if (value.scopeId !== scopeId || value.revision !== (change.expectedRevision ?? 0) + 1)
+    throw new WorkforceError('INVALID_RECORD', 'Scope or next revision does not match the change.');
+  const old = table.rows.get(value.id);
+  if ((old?.revision ?? null) !== change.expectedRevision) {
+    const applied = table.history.get(value.id)?.[value.revision - 1];
+    if (applied?.audit.commandId === audit.commandId) return null;
+    throw new WorkforceError('REVISION_CONFLICT', 'Record revision changed.');
+  }
+  if (change.table === 'arrangements') {
+    const others: Tables['arrangements'][] = [];
+    for (const id of table.people.get(change.value.personId) ?? []) {
+      const other = table.rows.get(id) as Tables['arrangements'] | undefined;
+      if (other) others.push(other);
+    }
+    assertArrangementDoesNotOverlap(change.value, others);
+  }
+  if (old) {
+    const retained = new Set(eventIdsOf(value));
+    for (const id of eventIdsOf(old))
+      if (!retained.has(id))
+        throw new WorkforceError('INVALID_TRANSITION', 'Raw event ownership cannot be dropped.');
+  }
+  const events = new Set<string>();
+  for (const id of eventIdsOf(value)) {
+    const owner = table.eventOwners.get(id);
+    if (events.has(id) || (owner !== undefined && owner !== value.id))
+      throw new WorkforceError(
+        'IDEMPOTENCY_CONFLICT',
+        'Raw event already belongs to another record.',
+      );
+    events.add(id);
+  }
+  const source = sourceOf(value),
+    occurrence = occurrenceOf(value);
+  const sourceOwner = source && table.sources.get(sourceKey(source));
+  const occurrenceOwner = occurrence === undefined ? undefined : table.occurrences.get(occurrence);
+  if (
+    (sourceOwner !== undefined && sourceOwner !== value.id) ||
+    (occurrenceOwner !== undefined && occurrenceOwner !== value.id)
+  )
+    throw new WorkforceError(
+      'IDEMPOTENCY_CONFLICT',
+      'Source or occurrence already belongs to another record.',
+    );
+  if (old) removeIndices(table, old);
+  table.rows.set(value.id, value);
+  addIndices(table, value);
+  let history = table.history.get(value.id);
+  if (!history) {
+    history = [];
+    table.history.set(value.id, history);
+  }
+  history.push({ value, audit });
+  return old;
+}
+
+interface AppliedWrite {
+  readonly table: TableState;
+  readonly value: Value;
+  readonly previous: Value | undefined;
+}
+
+/** Undo one staged in-memory change; no asynchronous observer can see this intermediate state. */
+function undoWrite({ table, value, previous }: AppliedWrite): void {
+  removeIndices(table, value);
+  if (previous) {
+    table.rows.set(value.id, previous);
+    addIndices(table, previous);
+  } else table.rows.delete(value.id);
+  const history = table.history.get(value.id)!;
+  history.pop();
+  if (!history.length) table.history.delete(value.id);
+}
+
 /**
  * Executable reference adapter, isolated by scope and indexed by identity/person/source.
  * Overlap predicates filter the selected person buckets. Production providers use
  * native interval indexes for long histories; this adapter is intended for tests
  * and small embedded workloads. Methods have no await between read and publication.
  */
-export function createMemoryStore(): WorkforceStore {
+export function createMemoryStore(options?: {
+  readonly guarantee?: 'optimistic';
+}): OptimisticWorkforceStore;
+export function createMemoryStore(options: { readonly guarantee: 'atomic' }): AtomicWorkforceStore;
+export function createMemoryStore(options: {
+  readonly guarantee?: 'atomic' | 'optimistic';
+}): WorkforceStore;
+export function createMemoryStore(
+  options: { readonly guarantee?: 'atomic' | 'optimistic' } = {},
+): WorkforceStore {
   const scopes = new Map<string, ScopeState>();
   function scopeFor(scopeId: string): ScopeState {
     let scope = scopes.get(scopeId);
@@ -107,7 +205,7 @@ export function createMemoryStore(): WorkforceStore {
     }
     return table;
   }
-  return {
+  const reads: Pick<WorkforceStore, 'read' | 'history'> = {
     async read(scopeId, queries): Promise<StoreRead> {
       const scope = scopeFor(scopeId);
       const pages: Record<string, StorePage> = Object.create(null);
@@ -166,6 +264,51 @@ export function createMemoryStore(): WorkforceStore {
       }
       return { pages };
     },
+    async history(scopeId, table, id) {
+      return [...(tableFor(scopeFor(scopeId), table).history.get(id) ?? [])];
+    },
+  };
+  if (options.guarantee === 'atomic') {
+    return {
+      ...reads,
+      guarantee: 'atomic',
+      async command(scopeId, commandId) {
+        // This store is created in one mode and never persists pending receipts.
+        return scopeFor(scopeId).commands.get(commandId) as CompletedCommandReceipt | undefined;
+      },
+      async executeAtomic(plan: CommandPlan) {
+        const scope = scopeFor(plan.scopeId);
+        const prior = scope.commands.get(plan.audit.commandId) as
+          | CompletedCommandReceipt
+          | undefined;
+        if (prior) {
+          assertCommandKey(prior, plan.payloadKey);
+          return prior;
+        }
+        const applied: AppliedWrite[] = [];
+        try {
+          for (const change of plan.changes) {
+            const table = tableFor(scope, change.table);
+            const previous = applyWrite(plan.scopeId, table, plan.audit, change);
+            if (previous !== null) applied.push({ table, value: change.value, previous });
+          }
+        } catch (error) {
+          for (let i = applied.length - 1; i >= 0; i--) undoWrite(applied[i]!);
+          throw error;
+        }
+        const receipt: CompletedCommandReceipt = {
+          state: 'complete',
+          payloadKey: plan.payloadKey,
+          result: plan.result,
+        };
+        scope.commands.set(plan.audit.commandId, receipt);
+        return receipt;
+      },
+    };
+  }
+  return {
+    ...reads,
+    guarantee: 'optimistic',
     async command(scopeId, commandId) {
       return scopeFor(scopeId).commands.get(commandId);
     },
@@ -181,68 +324,7 @@ export function createMemoryStore(): WorkforceStore {
       return receipt;
     },
     async write(scopeId, audit, change) {
-      const table = tableFor(scopeFor(scopeId), change.table);
-      const value = change.value;
-      if (value.scopeId !== scopeId || value.revision !== (change.expectedRevision ?? 0) + 1)
-        throw new WorkforceError(
-          'INVALID_RECORD',
-          'Scope or next revision does not match the change.',
-        );
-      const old = table.rows.get(value.id);
-      if ((old?.revision ?? null) !== change.expectedRevision) {
-        const applied = table.history.get(value.id)?.[value.revision - 1];
-        if (applied?.audit.commandId === audit.commandId) return;
-        throw new WorkforceError('REVISION_CONFLICT', 'Record revision changed.');
-      }
-      if (change.table === 'arrangements') {
-        const others: Tables['arrangements'][] = [];
-        for (const id of table.people.get(change.value.personId) ?? []) {
-          const other = table.rows.get(id) as Tables['arrangements'] | undefined;
-          if (other) others.push(other);
-        }
-        assertArrangementDoesNotOverlap(change.value, others);
-      }
-      if (old) {
-        const retained = new Set(eventIdsOf(value));
-        for (const id of eventIdsOf(old))
-          if (!retained.has(id))
-            throw new WorkforceError(
-              'INVALID_TRANSITION',
-              'Raw event ownership cannot be dropped.',
-            );
-      }
-      const events = new Set<string>();
-      for (const id of eventIdsOf(value)) {
-        const owner = table.eventOwners.get(id);
-        if (events.has(id) || (owner !== undefined && owner !== value.id))
-          throw new WorkforceError(
-            'IDEMPOTENCY_CONFLICT',
-            'Raw event already belongs to another record.',
-          );
-        events.add(id);
-      }
-      const source = sourceOf(value),
-        occurrence = occurrenceOf(value);
-      const sourceOwner = source && table.sources.get(sourceKey(source));
-      const occurrenceOwner =
-        occurrence === undefined ? undefined : table.occurrences.get(occurrence);
-      if (
-        (sourceOwner !== undefined && sourceOwner !== value.id) ||
-        (occurrenceOwner !== undefined && occurrenceOwner !== value.id)
-      )
-        throw new WorkforceError(
-          'IDEMPOTENCY_CONFLICT',
-          'Source or occurrence already belongs to another record.',
-        );
-      if (old) removeIndices(table, old);
-      table.rows.set(value.id, value);
-      addIndices(table, value);
-      let history = table.history.get(value.id);
-      if (!history) {
-        history = [];
-        table.history.set(value.id, history);
-      }
-      history.push({ value, audit });
+      applyWrite(scopeId, tableFor(scopeFor(scopeId), change.table), audit, change);
     },
     async complete(scopeId, commandId, payloadKey) {
       const scope = scopeFor(scopeId);
@@ -251,9 +333,6 @@ export function createMemoryStore(): WorkforceStore {
       assertCommandKey(prior, payloadKey);
       if (prior.state === 'pending')
         scope.commands.set(commandId, { state: 'complete', payloadKey, result: prior.plan.result });
-    },
-    async history(scopeId, table, id) {
-      return [...(tableFor(scopeFor(scopeId), table).history.get(id) ?? [])];
     },
   };
 }

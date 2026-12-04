@@ -31,6 +31,11 @@ export async function resumeCommand(
 ): Promise<unknown> {
   assertCommandKey(receipt, payloadKey);
   if (receipt.state === 'complete') return receipt.result;
+  if (store.guarantee === 'atomic')
+    throw new WorkforceError(
+      'INVALID_TRANSITION',
+      'An atomic store cannot resume a pending optimistic plan.',
+    );
   const plan = receipt.plan;
   let confirmed = 0;
   try {
@@ -49,5 +54,10 @@ export async function resumeCommand(
 /** Public adapter/command helper; domain facade prepares the same plan internally. */
 export async function executeCommand(store: WorkforceStore, plan: CommandPlan): Promise<unknown> {
   validateCommandPlan(plan);
+  if (store.guarantee === 'atomic') {
+    const receipt = await store.executeAtomic(plan);
+    assertCommandKey(receipt, plan.payloadKey);
+    return receipt.result;
+  }
   return resumeCommand(store, await store.prepare(plan), plan.payloadKey);
 }

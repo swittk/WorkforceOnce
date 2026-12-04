@@ -8,4 +8,4 @@ Use synthetic fixtures and generic documentation. Never copy private consumer so
 
 Use runtime-neutral ES2022 and Intl APIs; verify Node 18 compatibility and browser execution. Node-only APIs belong in development tooling. Preserve master as stable source; proposals target premaster. Licensing is undecided and package publication is disabled.
 
-Keep the storage contract optimistic: ordinary indexed reads, record/key-local writes and resumable commands. Do not require scope generations, coherent database snapshots, or multi-record transactions.
+Keep optimistic persistence the default: ordinary indexed reads, record/key-local writes and resumable commands. Optional atomic command publication uses the same ordered plan and invariants. Do not require scope generations, coherent database snapshots, or multi-record transactions for ordinary consumers.

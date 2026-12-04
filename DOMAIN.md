@@ -28,7 +28,7 @@ certify completion of an entire duty or entitlement to compensation.
 
 ## Mutations and review
 
-Every command has an actor (optionally bound once) and idempotency key. Updates require the exact revision. Related changes use a saved command plan and optimistic record writes; a prefix may persist after interruption, and the same command resumes it. Raw events are immutable; actual-work corrections create revisions with reasons. Reusing a command key with changed input is an error.
+Every command has an actor (optionally bound once) and idempotency key. Updates require the exact revision. Related changes use one ordered command plan. Optimistic stores save it and resume a persisted prefix after interruption; optional atomic stores publish the command, its history and completed receipt together. Neither requires a cross-command snapshot. Raw events are immutable; actual-work corrections create revisions with reasons. Reusing a command key with changed input is an error.
 
 Review captures calculated entries, totals, context and exact input revisions. A review preserves the observed result; it may already be stale when published. Freshness compares the complete relevant fact set, including late insertions and calendar/policy changes. Historical approved results remain available after correction; reopening does not erase previous versions. Downstream financial systems consume an approved snapshot.
 
