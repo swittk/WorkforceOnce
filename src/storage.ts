@@ -57,7 +57,9 @@ export interface HistoricalRevision<T extends Entity = Entity> {
 
 /** Both write guarantees use ordinary indexed current-row reads and immutable history. */
 interface WorkforceReadStore {
+  /** Read named bounded pages of current facts using indexed selectors. */
   read(scopeId: string, queries: Readonly<Record<string, StoreQuery>>): Promise<StoreRead>;
+  /** Read all retained revisions and audits for a scoped identity, including current. */
   history(scopeId: string, table: Table, id: string): Promise<readonly HistoricalRevision[]>;
 }
 
@@ -73,9 +75,13 @@ interface WorkforceReadStore {
  */
 export interface OptimisticWorkforceStore extends WorkforceReadStore {
   readonly guarantee?: 'optimistic';
+  /** Look up a pending or completed receipt before planning new work. */
   command(scopeId: string, commandId: string): Promise<CommandReceipt | undefined>;
+  /** Durably insert the exact plan or return the prior receipt for its command identity. */
   prepare(plan: CommandPlan): Promise<CommandReceipt>;
+  /** Apply one revision with ownership checks; recognize the same applied command on retry. */
   write(scopeId: string, audit: Audit, change: StoreChange): Promise<void>;
+  /** Replace the pending plan with its completed original result after all writes. */
   complete(scopeId: string, commandId: string, payloadKey: string): Promise<void>;
 }
 
@@ -90,7 +96,9 @@ export interface OptimisticWorkforceStore extends WorkforceReadStore {
  */
 export interface AtomicWorkforceStore extends WorkforceReadStore {
   readonly guarantee: 'atomic';
+  /** Look up a completed receipt. An atomic store never exposes pending plans. */
   command(scopeId: string, commandId: string): Promise<CompletedCommandReceipt | undefined>;
+  /** Publish all changes, history and the completed receipt in one atomic command. */
   executeAtomic(plan: CommandPlan): Promise<CompletedCommandReceipt>;
 }
 

@@ -154,7 +154,12 @@ function localEpoch(epochMs: number, timeZone: string): number {
   );
 }
 
-/** Resolve an authored local minute. Gaps/folds require an explicit earlier/later choice. */
+/**
+ * Convert an authored local date and minute (0–1439) to epoch milliseconds
+ * using the supplied IANA zone. Never infer the host time zone.
+ * Ambiguous/nonexistent local clocks reject by default; choose earlier/later
+ * deliberately if the workflow permits either side of a clock change.
+ */
 export function resolveLocalDateTime(input: {
   readonly date: LocalDate;
   readonly minute: number;
@@ -240,7 +245,10 @@ function startOfWallDate(wall: number, timeZone: string, readLocalEpoch = localE
   return high;
 }
 
-/** Physical day boundaries. A skipped calendar date has an empty interval. */
+/**
+ * Return the physical bounds of a local date. Days can be shorter/longer than 24 hours; a skipped
+ * date has an empty interval.
+ */
 export function localDayInterval(date: LocalDate, timeZone: string): Interval {
   const wall = dateEpoch(date);
   return {

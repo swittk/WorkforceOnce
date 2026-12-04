@@ -11,23 +11,30 @@ import type {
 } from './model.js';
 import { calculateFromStore, calculationInputKey, loadWork } from './calculations.js';
 import { calculatePreparedEngagements } from './accounting.js';
-import { readers } from './resources.js';
+import { readers, type ReadResource } from './resources.js';
 import { dataOf, type Runner, type Session } from './session.js';
 import { assertText } from './validation.js';
 
+/**
+ * A reasoned acknowledgement of unresolved issues for the exact calculation input key. Not
+ * certification of payroll eligibility.
+ */
 export interface ReviewAcknowledgement {
   readonly inputKey: string;
   readonly reason: string;
 }
+/** New review ID, or the expected revision of a reopened review, plus optional acknowledgement. */
 export interface ReviewTarget {
   readonly id: string;
   readonly expectedRevision?: number;
   readonly acknowledgement?: ReviewAcknowledgement;
 }
+/** One person/engagement target within a shared reporting period. */
 export interface EngagementReviewTarget extends ReviewTarget {
   readonly personId: string;
   readonly engagementId: string;
 }
+/** An individual bulk-review target that could not be approved, with the reason and available issue details. */
 export interface SkippedReview {
   readonly id: string;
   readonly personId: string;
@@ -75,9 +82,14 @@ async function saveApproval(
 }
 const ownerKey = (personId: string, engagementId: string) =>
   JSON.stringify([personId, engagementId]);
+/** Save calculated results for human review and downstream use. */
 export function reviewResource(runner: Runner) {
   return {
     ...readers(runner, 'reviews'),
+    /**
+     * Save an observed calculation and its exact input revisions. Blocking issues require explicit
+     * acknowledgement of that calculation; reapproval requires reopening first.
+     */
     approve(input: CommandContext & ReviewTarget & { readonly query: WorkQuery }) {
       return runner.run(
         'reviews.approve',
@@ -87,7 +99,10 @@ export function reviewResource(runner: Runner) {
         input.acknowledgement?.reason,
       );
     },
-    /** Publish ready engagement reviews independently; unresolved targets are reported, not silently approved. */
+    /**
+     * Publish ready engagement reviews independently; unresolved targets are reported, not silently
+     * approved.
+     */
     approveMany(
       input: CommandContext & Interval & { readonly values: readonly EngagementReviewTarget[] },
     ) {
@@ -161,6 +176,10 @@ export function reviewResource(runner: Runner) {
         return { approved, skipped };
       });
     },
+    /**
+     * Reopen an approved review at its current revision, preserving the previously approved
+     * snapshot in history.
+     */
     reopen(
       input: CommandContext & {
         readonly id: string;
@@ -188,6 +207,10 @@ export function reviewResource(runner: Runner) {
         input.reason,
       );
     },
+    /**
+     * Recalculate the review query and compare exact input identity with the saved result. Does not
+     * update the review; inspect state as well as stale.
+     */
     async status(id: string) {
       const session = runner.session();
       const review = await session.get('reviews', id);
@@ -196,3 +219,6 @@ export function reviewResource(runner: Runner) {
     },
   };
 }
+
+/** Save calculated results for human review and downstream use. */
+export type ReviewResource = ReadResource<WorkReview> & ReturnType<typeof reviewResource>;

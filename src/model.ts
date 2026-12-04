@@ -1,18 +1,24 @@
 /** Immutable plain-data types. Physical intervals and quantities use integer epoch milliseconds. */
 export type LocalDate = string;
+/** Classification of a local day by the configured calendar, not by law. */
 export type DayKind = 'workday' | 'rest-day' | 'holiday';
+/** Active work versus standby; standby is not added to active worked time. */
 export type WorkKind = 'active' | 'standby';
+/** A nonempty half-open physical interval: start inclusive, end exclusive, integer epoch milliseconds. */
 export interface Interval {
   readonly startMs: number;
   readonly endMs: number;
 }
+/** An explicit pause within a planned or observed interval. */
 export interface BreakInterval extends Interval {
   readonly paid: boolean;
 }
+/** Stable external identity used to deduplicate imports within a resource and scope. */
 export interface SourceRef {
   readonly system: string;
   readonly id: string;
 }
+/** Persisted identity and revision metadata, assigned by the library. */
 export interface Entity {
   readonly id: string;
   readonly scopeId: string;
@@ -20,6 +26,10 @@ export interface Entity {
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
 }
+/**
+ * Local-clock segment relative to the authored roster date. Use day offsets for overnight/split
+ * work; do not infer overnight from reversed clocks.
+ */
 export interface LocalSegment {
   readonly startMinute: number;
   readonly startDayOffset: number;
@@ -34,6 +44,7 @@ export interface LocalSegment {
     readonly paid: boolean;
   }[];
 }
+/** Reusable work category (for example clinic or ward duty), optionally with default local-clock segments. */
 export interface WorkActivityDefinition extends Entity {
   readonly code: string;
   readonly name: string;
@@ -41,6 +52,7 @@ export interface WorkActivityDefinition extends Entity {
   readonly classificationCodes: readonly string[];
   readonly defaultSegments?: readonly LocalSegment[];
 }
+/** Working-day, rest-day and holiday classifications with dated overrides. */
 export interface WorkCalendar extends Entity {
   /** Sunday=0; supply all seven days explicitly. */
   readonly week: readonly DayKind[];
@@ -48,43 +60,72 @@ export interface WorkCalendar extends Entity {
     Record<LocalDate, { readonly kind: DayKind; readonly name?: string }>
   >;
 }
+/** A policy-supplied clock-window label, not a wage or overtime threshold. */
 export interface TimeWindow {
   readonly code: string;
   readonly startMinute: number;
   readonly endMinute: number;
   readonly dayKinds?: readonly DayKind[];
 }
+/**
+ * How to classify elapsed work and credit pauses. The host supplies the rules; this is not
+ * statutory payroll policy.
+ */
 export interface WorkTimePolicy extends Entity {
+  /** Daily worked-time threshold, in minutes; omit for no daily overtime limit. */
   readonly dailyThresholdMinutes?: number;
+  /** Weekly threshold on remaining non-daily-overtime work; omit for no weekly limit. */
   readonly weeklyThresholdMinutes?: number;
+  /** Counting-week start: Sunday=0 through Saturday=6. */
   readonly weekStartsOn: number;
+  /** Whether observed paid breaks receive time credit. They remain breaks, not worked time. */
   readonly paidBreaks: 'include' | 'exclude';
+  /** Advisory lateness tolerance; does not round or change actual elapsed time. */
   readonly latenessToleranceMinutes: number;
+  /** Clock-window attribution labels applied during calculation. */
   readonly windows: readonly TimeWindow[];
 }
+/**
+ * Effective relationship between one person/engagement and their calendar, policy and expectation.
+ * Not an assignment or a job title.
+ */
 export interface WorkArrangement extends Entity {
   readonly personId: string;
+  /**
+   * Independent working relationship for time policy/accounting; usually one default per person,
+   * not per department.
+   */
   readonly engagementId: string;
+  /** Inclusive local date of applicability. */
   readonly effectiveFrom: LocalDate;
+  /** Exclusive local date of applicability; omit for no known end. */
   readonly effectiveTo?: LocalDate;
   readonly timeZone: string;
   readonly calendarId?: string;
   readonly policyId?: string;
+  /** Expected work source: published assignments, weekly target only, or no expectation. */
   readonly expectation:
     | { readonly kind: 'assignments' }
     | { readonly kind: 'weekly'; readonly minutes: number }
     | { readonly kind: 'none' };
 }
+/**
+ * Concrete planned work. Only published active portions establish expected work; actual attendance
+ * is separate.
+ */
 export interface WorkAssignment extends Entity, Interval {
   readonly personId: string;
   readonly engagementId: string;
   readonly activityId?: string;
   readonly locationId?: string;
+  /** Authored duty date, which may differ from the physical start date for overnight work. */
   readonly rosterDate: LocalDate;
   readonly timeZone: string;
   readonly kind: WorkKind;
   readonly breaks: readonly BreakInterval[];
+  /** Caller-defined attribution labels; not automatic overtime classes. */
   readonly classificationCodes: readonly string[];
+  /** Draft is tentative; published is expected work; cancelled retains history but is not expected. */
   readonly state: 'draft' | 'published' | 'cancelled';
   readonly source?: SourceRef;
   readonly patternId?: string;
@@ -92,6 +133,7 @@ export interface WorkAssignment extends Entity, Interval {
   /** Groups physical segments belonging to one authored duty occurrence. */
   readonly dutyId?: string;
 }
+/** Recurring rule for creating concrete assignments; editing it does not rewrite materialized occurrences. */
 export interface WorkPattern extends Entity {
   readonly personId: string;
   readonly engagementId: string;
@@ -112,6 +154,7 @@ export interface WorkPattern extends Entity {
   readonly overrides: Readonly<Record<LocalDate, readonly LocalSegment[] | null>>;
   readonly disambiguation: 'reject' | 'earlier' | 'later';
 }
+/** Immutable raw check-in/out or break evidence, before reconciliation into actual attendance. */
 export interface WorkEvent extends Entity {
   readonly personId: string;
   readonly engagementId: string;
@@ -120,15 +163,23 @@ export interface WorkEvent extends Entity {
   readonly paid?: boolean;
   readonly source: SourceRef;
 }
+/**
+ * Observed attendance, with breaks, optional planned-work reference and evidence. Open or voided
+ * records do not contribute completed worked time.
+ */
 export interface WorkRecord extends Entity {
   readonly personId: string;
   readonly engagementId: string;
   readonly startMs: number;
+  /** Null means unfinished attendance; no check-out time is invented. */
   readonly endMs: number | null;
   readonly kind: WorkKind;
+  /** Actual pauses, not inferred from the linked assignment. */
   readonly breaks: readonly BreakInterval[];
+  /** An unfinished pause; the record remains unresolved. */
   readonly pendingBreak?: { readonly startMs: number; readonly paid: boolean };
   readonly assignmentId?: string;
+  /** Pinned historical revision of the linked plan. */
   readonly assignmentRevision?: number;
   readonly activityId?: string;
   readonly locationId?: string;
@@ -136,14 +187,20 @@ export interface WorkRecord extends Entity {
   readonly timeZone?: string;
   readonly dutyId?: string;
   readonly classificationCodes: readonly string[];
+  /** How attendance was obtained and its retained source identity. */
   readonly evidence: {
     readonly kind: 'manual' | 'confirmation' | 'events' | 'import';
     readonly eventIds?: readonly string[];
     readonly source?: SourceRef;
   };
+  /** Voided attendance is excluded from quantities but retains history and raw evidence ownership. */
   readonly state: 'current' | 'voided';
   readonly issues?: readonly WorkIssue[];
 }
+/**
+ * Explicit leave or absence request/decision. Approved local-date exceptions resolve through
+ * expected active work.
+ */
 export interface WorkException extends Entity {
   readonly personId: string;
   readonly engagementId: string;
@@ -160,6 +217,10 @@ export interface WorkException extends Entity {
       };
   readonly state: 'requested' | 'approved' | 'rejected' | 'cancelled';
 }
+/**
+ * A calculation discrepancy: warning is advisory; blocking requires resolution or a reasoned
+ * acknowledgement before approval.
+ */
 export interface WorkIssue {
   readonly code: string;
   readonly severity: 'warning' | 'blocking';
@@ -169,11 +230,16 @@ export interface WorkIssue {
   readonly sourceIds: readonly string[];
   readonly interval?: Interval;
 }
+/** Exact persisted revision used to calculate or review time. */
 export interface InputReference {
   readonly table: FactTable;
   readonly id: string;
   readonly revision: number;
 }
+/**
+ * One classified physical interval. Attribution dimensions may overlap, but worked time is counted
+ * once within an engagement.
+ */
 export interface WorkEntry extends Interval {
   readonly personId: string;
   readonly engagementId: string;
@@ -191,34 +257,63 @@ export interface WorkEntry extends Interval {
   readonly policyId?: string;
   readonly policyRevision?: number;
 }
+/**
+ * Quantities for one person and one engagement. This is not a payslip or a cross-engagement
+ * elapsed-time total.
+ */
 export interface WorkSummary {
   readonly personId: string;
   readonly engagementId: string;
+  /** Published active planned time after planned breaks, unioned within the engagement. */
   readonly plannedMs: number;
+  /** Closed current active attendance after actual breaks, unioned within the engagement. */
   readonly workedMs: number;
+  /**
+   * Policy-counted quantity, including eligible paid breaks/exceptions; not necessarily elapsed
+   * work or money.
+   */
   readonly creditedMs: number;
+  /** Worked time classified below configured daily and weekly thresholds. */
   readonly regularMs: number;
+  /** Worked time without a resolved policy; never assume it is regular or overtime. */
   readonly unclassifiedMs: number;
+  /** Worked time above the daily threshold, removed before weekly classification. */
   readonly dailyOvertimeMs: number;
+  /** Remaining worked time above the weekly threshold; excludes daily overtime. */
   readonly weeklyOvertimeMs: number;
+  /** Observed break time, excluding simultaneous active work. */
   readonly breakMs: number;
+  /** Observed break time marked paid; policy determines whether it receives credit. */
   readonly paidBreakMs: number;
+  /** Observed standby, measured independently of active work. */
   readonly standbyMs: number;
+  /** Approved paid leave quantity after resolving its period and conflicting work. */
   readonly paidLeaveMs: number;
+  /** Approved unpaid leave quantity. */
   readonly unpaidLeaveMs: number;
+  /** Explicit approved absence quantity, not inferred from missing attendance. */
   readonly absenceMs: number;
+  /** Actual active work outside published active planned time. */
   readonly outsidePlanMs: number;
+  /** Expected active time with neither reconciled active attendance nor approved exception. */
   readonly unexplainedMs: number;
+  /** Number of published planned segments attributed to the requested roster dates. */
   readonly assignmentCount: number;
   /** Distinct planned/observed duty occurrences, attributed to their roster dates. */
   readonly plannedDutyCount: number;
+  /** Distinct logical duties with positive closed actual active work, attributed to their roster dates. */
   readonly workedDutyCount: number;
   readonly plannedDutiesByActivity: Readonly<Record<string, number>>;
   readonly workedDutiesByActivity: Readonly<Record<string, number>>;
+  /** Configured weekly target when consistent; not a threshold or a prorated amount. */
   readonly expectedWeeklyMinutes?: number;
+  /** Worked-time classification by known calendar day kind. */
   readonly byDayKind: Readonly<Record<DayKind, number>>;
+  /** Worked-time attribution by label. Multiple labels may describe the same interval. */
   readonly byCode: Readonly<Record<string, number>>;
+  /** Worked-time attribution by activity; dimensional totals may overlap. */
   readonly byActivity: Readonly<Record<string, number>>;
+  /** Worked-time attribution by location; dimensional totals may overlap. */
   readonly byLocation: Readonly<Record<string, number>>;
 }
 /** Physical quantities across the person's selected engagements, never contractual credit. */
@@ -236,10 +331,20 @@ export interface PersonWorkSummary {
   /** Time with actual active work in at least two distinct selected engagements. */
   readonly overlappingWorkedMs: number;
 }
+/**
+ * Requested reporting interval and people. Relevant complete local days/weeks are calculated before
+ * clipping to it.
+ */
 export interface WorkQuery extends Interval {
+  /** Select explicit people; empty selection produces no person results. */
   readonly personIds: readonly string[];
+  /** Omit to include all applicable engagements of the selected people. */
   readonly engagementIds?: readonly string[];
 }
+/**
+ * Plain records needed by the pure calculation API. Supply a coherent, complete fact set for the
+ * declared accounting context.
+ */
 export interface WorkFacts {
   readonly activities: readonly WorkActivityDefinition[];
   readonly calendars: readonly WorkCalendar[];
@@ -251,16 +356,26 @@ export interface WorkFacts {
   readonly records: readonly WorkRecord[];
   readonly exceptions: readonly WorkException[];
 }
+/** Read-only calculated quantities, detailed entries, discrepancies and input provenance. */
 export interface WorkCalculation {
   readonly query: WorkQuery;
+  /** Complete fetch envelope needed for the calculation, not the requested report period. */
   readonly context: Interval;
+  /** Detailed time intervals clipped to the report period. */
   readonly entries: readonly WorkEntry[];
   /** Contract-specific quantities; do not sum across engagements as elapsed person time. */
   readonly summaries: readonly WorkSummary[];
+  /** Elapsed time union across selected engagements of each person. */
   readonly personSummaries: readonly PersonWorkSummary[];
+  /** Advisories and unresolved evidence for this calculation. */
   readonly issues: readonly WorkIssue[];
+  /** Relevant fact IDs and revisions used for review freshness. */
   readonly inputs: readonly InputReference[];
 }
+/**
+ * Saved observed result with actor and input identity. Later changes can make it stale without
+ * rewriting the snapshot.
+ */
 export interface WorkReview extends Entity {
   readonly state: 'approved' | 'reopened';
   readonly snapshot: WorkCalculation;
@@ -287,10 +402,14 @@ export type Table = keyof Tables;
 export type FactTable = Exclude<Table, 'reviews'>;
 export type Data<T extends Entity> = Omit<T, keyof Entity>;
 export type CreateInput<T extends Entity> = Data<T> & { readonly id: string };
+/** Stable mutation identity and optional actor; retry with the same command ID and unchanged input. */
 export interface CommandContext {
+  /** Unique within the scope across mutation operations; exact retry returns the original result. */
   readonly commandId: string;
+  /** Authenticated host actor, required if not bound to the facade. */
   readonly actorId?: string;
 }
+/** Who performed a revision, when, and why. */
 export interface Audit {
   readonly commandId: string;
   readonly actorId: string;

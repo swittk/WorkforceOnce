@@ -9,7 +9,7 @@ import type {
   WorkAssignment,
 } from './model.js';
 import { reconcileWorkEvents } from './events.js';
-import { readers, insert, validateReferences } from './resources.js';
+import { readers, insert, validateReferences, type ReadResource } from './resources.js';
 import { dataOf, type Runner, type Session } from './session.js';
 import { assertText } from './validation.js';
 import { arrangementIndex, resolveSubject, type ArrangementIndex } from './subject.js';
@@ -35,6 +35,10 @@ type RecordFields = Omit<
 /** A linked assignment supplies ownership and authored attribution. Ad hoc work needs a person. */
 export type RecordInput = RecordFields &
   ({ readonly personId: string } | { readonly assignmentId: string; readonly personId?: string });
+/**
+ * Partial actual-work correction. Omitted fields are preserved; supported nullable fields
+ * explicitly clear optional links.
+ */
 export type RecordCorrection = Partial<
   Omit<
     RecordFields,
@@ -142,6 +146,10 @@ async function details(
 async function record(session: Session, value: CreateInput<WorkRecord>): Promise<WorkRecord> {
   return insert(session, 'records', value);
 }
+/**
+ * Confirm a published plan at the exact revision the user observed; id may be omitted for a stable
+ * confirmation identity.
+ */
 export interface ConfirmationInput {
   readonly id?: string;
   readonly assignmentId: string;
@@ -192,15 +200,21 @@ async function confirmAssignment(
     state: 'current',
   });
 }
+/** Observed work and the evidence supporting it. */
 export function attendanceResource(runner: Runner) {
   return {
     ...readers(runner, 'records'),
+    /**
+     * Record observed work directly, including an open interval. Supply a person or link an
+     * assignment; actual breaks must be supplied rather than copied from the plan.
+     */
     record(input: CommandContext & RecordInput) {
       const { commandId, actorId, ...value } = input;
       return runner.run('attendance.record', input, async (session) =>
         record(session, await details(session, value)),
       );
     },
+    /** Record several observed work intervals in one recoverable command. */
     recordMany(input: CommandContext & { readonly values: readonly RecordInput[] }) {
       return runner.run('attendance.recordMany', input, async (session) => {
         const people = new Set<string>(),
@@ -231,6 +245,10 @@ export function attendanceResource(runner: Runner) {
         return result;
       });
     },
+    /**
+     * Import observed work by stable external source identity. Identical reimports reuse the
+     * original record; changed content requires deliberate correction.
+     */
     import(input: CommandContext & RecordInput & { readonly source: SourceRef }) {
       return runner.run('attendance.import', input, async (session) => {
         const { commandId, actorId, source, ...value } = input;
@@ -261,6 +279,10 @@ export function attendanceResource(runner: Runner) {
         return record(session, next);
       });
     },
+    /**
+     * Explicitly accept the exact published assignment as actual attendance, including its breaks
+     * and revision. Use record when actual times differ.
+     */
     confirm(input: CommandContext & ConfirmationInput) {
       return runner.run('attendance.confirm', input, async (session) =>
         confirmAssignment(
@@ -270,6 +292,10 @@ export function attendanceResource(runner: Runner) {
         ),
       );
     },
+    /**
+     * Confirm several published assignments at their individual expected revisions; each assignment
+     * has one confirmation identity.
+     */
     confirmMany(input: CommandContext & { readonly values: readonly ConfirmationInput[] }) {
       return runner.run('attendance.confirmMany', input, async (session) => {
         const assignments = new Set<string>(),
@@ -299,6 +325,10 @@ export function attendanceResource(runner: Runner) {
         return result;
       });
     },
+    /**
+     * Revise actual attendance with a reason and expected revision. Unspecified fields and
+     * historical evidence remain intact; supported optional links can be cleared with null.
+     */
     correct(
       input: CommandContext & {
         readonly id: string;
@@ -404,6 +434,10 @@ export function attendanceResource(runner: Runner) {
         input.reason,
       );
     },
+    /**
+     * Remove a record from current attendance calculations without deleting its history or
+     * relinquishing raw event ownership.
+     */
     void(
       input: CommandContext & {
         readonly id: string;
@@ -427,6 +461,11 @@ export function attendanceResource(runner: Runner) {
         input.reason,
       );
     },
+    /**
+     * Derive attendance and breaks from raw events belonging to one person and engagement. Include
+     * the original events when completing an open record; never overwrite a manual correction or
+     * void.
+     */
     reconcileEvents(input: CommandContext & { readonly eventIds: readonly string[] }) {
       return runner.run(
         'attendance.reconcileEvents',
@@ -497,3 +536,6 @@ export function attendanceResource(runner: Runner) {
     },
   };
 }
+
+/** Observed work and the evidence supporting it. */
+export type AttendanceResource = ReadResource<WorkRecord> & ReturnType<typeof attendanceResource>;

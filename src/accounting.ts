@@ -118,6 +118,7 @@ function latenessIssues(
   return result;
 }
 
+/** Reconcile one person/engagement with its own counting-period context and policy. */
 function calculateGroup(
   group: FactGroup,
   query: WorkQuery,
@@ -217,6 +218,9 @@ function calculateGroup(
       );
   };
   let calendarCursor = 0;
+  // The cursor yields only active physical slices; each slice lies inside
+  // one effective calendar segment. Keep counters for the entire context,
+  // but add only the clipped report quantities.
   const slice = new TimeSweep(prepared.streams, calendar.cuts);
   while (slice.advance()) {
     while (calendar.segments[calendarCursor]!.endMs <= slice.startMs) calendarCursor++;
@@ -426,6 +430,12 @@ function calculateGroup(
 /**
  * Calculate complete local days/weeks, then clip output to the requested report.
  * The caller supplies a coherent and complete fact set for the declared context.
+ * Use requiredContext to determine that envelope before fetching facts. In
+ * application code prefer workforce.time.calculate, which performs the reads.
+ * This function performs no storage reads or writes.
+ *
+ * @returns Detailed entries, summaries, person summaries, issues and relevant revisions.
+ * @throws WorkforceError with INCOMPLETE_CONTEXT if the declared envelope is too narrow.
  */
 export function calculateWork(input: {
   readonly facts: WorkFacts;

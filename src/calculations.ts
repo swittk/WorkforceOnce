@@ -9,6 +9,7 @@ function merge<T extends Entity>(...groups: readonly (readonly T[])[]): T[] {
   for (const group of groups) for (const row of group) rows.set(row.id, row);
   return [...rows.values()];
 }
+/** Load the complete relevant fact set once, merging physical, roster and linked-evidence reads. */
 export async function loadWork(session: Session, query: WorkQuery) {
   assertInterval(query);
   for (const id of query.personIds) assertText(id, 'personId');
@@ -76,6 +77,7 @@ export async function loadWork(session: Session, query: WorkQuery) {
   };
   return { facts, plan, complete };
 }
+/** Shared stored-fact calculation path. Quantity-only callers omit unused output and provenance. */
 export async function calculateFromStore(
   session: Session,
   query: WorkQuery,
@@ -85,20 +87,40 @@ export async function calculateFromStore(
   const { facts, plan, complete } = await loadWork(session, query);
   return calculatePreparedWork(facts, plan, complete, entries, quantitiesOnly);
 }
+/** Read-only working-time calculation and reporting. */
 export function timeResource(runner: Runner) {
   return {
+    /**
+     * Calculate detailed time entries, engagement and person summaries, discrepancies and exact
+     * input references. Uses complete relevant local days and weeks before report clipping.
+     */
     calculate(query: WorkQuery) {
       return calculateFromStore(runner.session(), query);
     },
+    /**
+     * Return quantities per person and engagement, without constructing detailed entries, issues or
+     * input references. Use calculate for review or discrepancy workflows.
+     */
     async summarize(query: WorkQuery) {
       return (await calculateFromStore(runner.session(), query, false, true)).summaries;
     },
+    /**
+     * Return elapsed physical time per person across selected engagements, counting overlapping
+     * active work only once. Does not aggregate contractual overtime or credit.
+     */
     async summarizePeople(query: WorkQuery) {
       return (await calculateFromStore(runner.session(), query, false, true)).personSummaries;
     },
+    /**
+     * Return classified physical intervals with source, activity, location and policy attribution.
+     * The full calculate method also returns summary and issue information.
+     */
     async entries(query: WorkQuery) {
       return (await calculateFromStore(runner.session(), query)).entries;
     },
   };
 }
 export { calculationInputKey };
+
+/** Read-only working-time calculation and reporting. */
+export type TimeResource = ReturnType<typeof timeResource>;

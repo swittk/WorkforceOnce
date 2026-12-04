@@ -1,6 +1,7 @@
 import { WorkforceError } from './errors.js';
 import type {
   CommandContext,
+  Entity,
   CreateInput,
   Data,
   Interval,
@@ -17,11 +18,14 @@ import {
   assertArrangementDoesNotOverlap,
 } from './validation.js';
 
+/** Current-row selectors. Populated fields are ANDed; an empty selector array matches nothing. */
 export interface FindInput {
   readonly ids?: readonly string[];
   readonly personIds?: readonly string[];
   readonly engagementIds?: readonly string[];
+  /** Physical overlap start (inclusive); supply endMs as well. */
   readonly startMs?: number;
+  /** Physical overlap end (exclusive); supply startMs as well. */
   readonly endMs?: number;
   readonly source?: SourceRef;
   readonly sources?: readonly SourceRef[];
@@ -30,15 +34,29 @@ export interface FindInput {
   readonly states?: readonly string[];
   readonly patternId?: string;
   readonly eventIds?: readonly string[];
+  /** Authored local roster dates, independent of physical overlap. End date is exclusive. */
   readonly rosterDateRange?: { readonly startDate: string; readonly endDate: string };
   readonly limit?: number;
+  /** Pass the previous page nextCursor with the same selectors to continue in identity order. */
   readonly cursor?: string;
 }
+/** A bounded current-row page, not a cross-page database snapshot. */
 export interface ResourcePage<T> {
   readonly items: readonly T[];
+  /** Absent when there are no further matching identities. */
   readonly nextCursor?: string;
 }
-export function readers<K extends Table>(runner: Runner, table: K) {
+/** Current records and their retained revisions. */
+export interface ReadResource<T extends Entity> {
+  /** Read the current revision by ID, or throw NOT_FOUND. */
+  get(id: string): Promise<T>;
+  /** Read one bounded page; continue with nextCursor and unchanged selectors. */
+  find(input?: FindInput): Promise<ResourcePage<T>>;
+  /** Read retained revisions with their audit, including the current value. */
+  history(id: string): Promise<readonly HistoricalRevision<T>[]>;
+}
+
+export function readers<K extends Table>(runner: Runner, table: K): ReadResource<Tables[K]> {
   return {
     async get(id: string): Promise<Tables[K]> {
       return runner.session().get(table, id);
@@ -133,6 +151,7 @@ type ConfigDefaults = {
   patterns: never;
 };
 type OptionalFields<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
+/** Configuration creation input. Supported optional defaults are resolved before persistence. */
 export type ConfigInput<K extends ConfigTable> = OptionalFields<
   CreateInput<Tables[K]>,
   ConfigDefaults[K] & keyof CreateInput<Tables[K]>
@@ -179,9 +198,11 @@ function configValue<K extends ConfigTable>(
       return input as CreateInput<Tables[K]>;
   }
 }
+/** Create a resource for versioned definitions, calendars, policies and arrangements. */
 export function configResource<K extends ConfigTable>(runner: Runner, table: K) {
   return {
     ...readers(runner, table),
+    /** Create a configuration record with its normal creation defaults. */
     create(input: ConfigInput<K> & CommandContext): Promise<Tables[K]> {
       return runner.run(table + '.create', input, (session) =>
         insert(
@@ -191,6 +212,7 @@ export function configResource<K extends ConfigTable>(runner: Runner, table: K) 
         ),
       );
     },
+    /** Create several configuration records with one command identity. */
     createMany(
       input: CommandContext & { readonly values: readonly ConfigInput<K>[] },
     ): Promise<readonly Tables[K][]> {
@@ -204,6 +226,10 @@ export function configResource<K extends ConfigTable>(runner: Runner, table: K) 
         return result;
       });
     },
+    /**
+     * Replace the complete configuration value at the expected revision, with a reason. This is not
+     * a partial patch.
+     */
     revise(
       input: CommandContext & {
         readonly id: string;
@@ -240,3 +266,7 @@ export function configResource<K extends ConfigTable>(runner: Runner, table: K) 
     },
   };
 }
+
+/** Versioned configuration resource with shared current-row reads and history. */
+export type ConfigResource<K extends ConfigTable> = ReadResource<Tables[K]> &
+  ReturnType<typeof configResource<K>>;

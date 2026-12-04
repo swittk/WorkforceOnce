@@ -33,6 +33,10 @@ export async function arrangementIndex(
   return index;
 }
 /** An inferred engagement must be unambiguous at the work's physical instant or authored date. */
+/**
+ * Resolve omitted engagement and zone from effective arrangements, then facade defaults. Ambiguous
+ * applicable relationships require an explicit choice.
+ */
 export async function resolveSubject(
   session: Session,
   input: SubjectInput,

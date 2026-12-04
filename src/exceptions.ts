@@ -1,9 +1,10 @@
 import { WorkforceError } from './errors.js';
 import type { CommandContext, CreateInput, WorkException } from './model.js';
-import { readers, insert } from './resources.js';
+import { readers, insert, type ReadResource } from './resources.js';
 import { dataOf, type Runner } from './session.js';
 import { assertText } from './validation.js';
 import { resolveSubject } from './subject.js';
+/** Explicit leave or absence, either an exact interval or an exclusive local-date range. */
 export type ExceptionInput = Omit<
   CreateInput<WorkException>,
   'state' | 'engagementId' | 'period' | 'paid' | 'code'
@@ -18,6 +19,7 @@ export type ExceptionInput = Omit<
         readonly timeZone?: string;
       });
 };
+/** Explicit leave and absence records and their approval transitions. */
 export function exceptionResource(runner: Runner) {
   function transition(
     operation: string,
@@ -50,6 +52,11 @@ export function exceptionResource(runner: Runner) {
   }
   return {
     ...readers(runner, 'exceptions'),
+    /**
+     * Record leave or absence as an exact interval or local-date range. Leave defaults to
+     * requested; absence defaults to approved. Date-based quantities use expected work, not 24-hour
+     * days.
+     */
     record(input: CommandContext & ExceptionInput) {
       const { commandId, actorId, ...value } = input;
       return runner.run('exceptions.record', input, async (session) => {
@@ -76,6 +83,10 @@ export function exceptionResource(runner: Runner) {
         });
       });
     },
+    /**
+     * Approve a requested exception, making it eligible for accounting. Requires the current
+     * revision and a reason.
+     */
     approve(
       input: CommandContext & {
         readonly id: string;
@@ -85,6 +96,7 @@ export function exceptionResource(runner: Runner) {
     ) {
       return transition('approve', input, 'approved');
     },
+    /** Reject a requested exception without deleting the original record. */
     reject(
       input: CommandContext & {
         readonly id: string;
@@ -94,6 +106,7 @@ export function exceptionResource(runner: Runner) {
     ) {
       return transition('reject', input, 'rejected');
     },
+    /** Cancel a requested or approved exception with a reason, retaining its history. */
     cancel(
       input: CommandContext & {
         readonly id: string;
@@ -105,3 +118,6 @@ export function exceptionResource(runner: Runner) {
     },
   };
 }
+
+/** Explicit leave and absence records and their approval transitions. */
+export type ExceptionResource = ReadResource<WorkException> & ReturnType<typeof exceptionResource>;

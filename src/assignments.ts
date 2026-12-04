@@ -6,7 +6,7 @@ import type {
   LocalDate,
   WorkAssignment,
 } from './model.js';
-import { readers, insert } from './resources.js';
+import { readers, insert, type ReadResource } from './resources.js';
 import { dataOf, type Runner, type Session } from './session.js';
 import { assertText } from './validation.js';
 import { assertInterval } from './intervals.js';
@@ -14,6 +14,10 @@ import { arrangementIndex, resolveSubject, type ArrangementIndex } from './subje
 import { localDateAt, addLocalDays, daysBetween } from './time.js';
 import { resolveWorkSegment } from './planning.js';
 
+/**
+ * Create explicit planned work. Omit engagement/time zone to resolve the applicable arrangement or
+ * facade defaults.
+ */
 export type AssignmentInput = Omit<
   CreateInput<WorkAssignment>,
   'kind' | 'breaks' | 'classificationCodes' | 'state' | 'engagementId' | 'timeZone' | 'rosterDate'
@@ -45,6 +49,7 @@ async function assignment(
     state: input.state ?? session.options.defaultAssignmentState ?? 'draft',
   };
 }
+/** Create an activity occurrence on one roster date, using the activity definition’s local segments. */
 export type ActivityAssignmentInput = Omit<
   AssignmentInput,
   | 'id'
@@ -99,15 +104,21 @@ function editable(value: WorkAssignment): void {
   if (value.state === 'cancelled')
     throw new WorkforceError('INVALID_TRANSITION', 'Cancelled assignments cannot be changed.');
 }
+/** Concrete planned work and its revision history. */
 export function assignmentResource(runner: Runner) {
   return {
     ...readers(runner, 'assignments'),
+    /**
+     * Create one planned interval. Defaults to a draft unless the facade or input selects
+     * published; no attendance is recorded.
+     */
     create(input: CommandContext & AssignmentInput) {
       const { commandId, actorId, ...value } = input;
       return runner.run('assignments.create', input, async (session) =>
         insert(session, 'assignments', await assignment(session, value)),
       );
     },
+    /** Create multiple assignments with one command identity and batched reference lookups. */
     createMany(input: CommandContext & { readonly values: readonly AssignmentInput[] }) {
       return runner.run('assignments.createMany', input, async (session) => {
         const people = new Set<string>(),
@@ -130,6 +141,10 @@ export function assignmentResource(runner: Runner) {
         return result;
       });
     },
+    /**
+     * Expand one reusable activity into concrete assignments for a roster date. Split segments
+     * share a logical duty ID.
+     */
     createFromActivity(input: CommandContext & ActivityAssignmentInput) {
       return runner.run('assignments.createFromActivity', input, async (session) => {
         const activity = await session.get('activities', input.activityId);
@@ -169,11 +184,13 @@ export function assignmentResource(runner: Runner) {
         return result;
       });
     },
+    /** Make a draft assignment expected work, using its current revision. */
     publish(input: CommandContext & { readonly id: string; readonly expectedRevision: number }) {
       return runner.run('assignments.publish', input, (session) =>
         publishAssignment(session, input),
       );
     },
+    /** Publish selected draft assignments using their individual expected revisions. */
     publishMany(
       input: CommandContext & {
         readonly values: readonly { readonly id: string; readonly expectedRevision: number }[];
@@ -192,6 +209,10 @@ export function assignmentResource(runner: Runner) {
         return result;
       });
     },
+    /**
+     * Move a planned interval without altering attendance. Existing breaks shift with the start
+     * unless replacement breaks are supplied.
+     */
     reschedule(
       input: CommandContext & {
         readonly id: string;
@@ -228,6 +249,7 @@ export function assignmentResource(runner: Runner) {
         input.reason,
       );
     },
+    /** Cancel expected work while retaining its identity and history. Existing attendance is not removed. */
     cancel(
       input: CommandContext & {
         readonly id: string;
@@ -299,7 +321,10 @@ export function assignmentResource(runner: Runner) {
         });
       });
     },
-    /** Exchanges owners through a resumable command; recorded attendance remains attached to its original person. */
+    /**
+     * Exchanges owners through a resumable command; recorded attendance remains attached to its
+     * original person.
+     */
     swap(
       input: CommandContext & {
         readonly first: { readonly id: string; readonly expectedRevision: number };
@@ -335,3 +360,7 @@ export function assignmentResource(runner: Runner) {
     },
   };
 }
+
+/** Concrete planned work and its revision history. */
+export type AssignmentResource = ReadResource<WorkAssignment> &
+  ReturnType<typeof assignmentResource>;

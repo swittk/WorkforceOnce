@@ -17,6 +17,7 @@ import { calculatePreparedWork } from './accounting.js';
 import { prepareSelector } from './store-selectors.js';
 import { assertInterval, assertText } from './validation.js';
 
+/** Views to include in a composed query; omit include for the usual roster and summary views. */
 export type QueryInclude =
   | 'assignments'
   | 'attendance'
@@ -25,6 +26,7 @@ export type QueryInclude =
   | 'summaries'
   | 'personSummaries'
   | 'issues';
+/** Combine raw roster/attendance views and calculated results for a common period. */
 export interface WorkforceQuery extends WorkQuery {
   readonly include?: readonly QueryInclude[];
   /** Raw view selectors only; accounting always sees complete selected engagements. */
@@ -36,6 +38,7 @@ export interface WorkforceQuery extends WorkQuery {
     readonly exceptionStates?: readonly WorkException['state'][];
   };
 }
+/** Only requested views are returned. Accounting views also include context and input references. */
 export interface WorkforceQueryResult {
   readonly assignments?: readonly WorkAssignment[];
   readonly attendance?: readonly WorkRecord[];
@@ -57,7 +60,9 @@ function selectRows<T extends WorkAssignment | WorkRecord | WorkException>(
   output.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return output;
 }
-export function queryResource(runner: Runner) {
+/** Create the composed query function, sharing fetched facts across requested views. */
+export function queryResource(runner: Runner): QueryResource {
+  /** Load selected views together. Raw location/activity filters never narrow accounting evidence. */
   return async (input: WorkforceQuery): Promise<WorkforceQueryResult> => {
     const query: WorkQuery = {
       startMs: input.startMs,
@@ -134,3 +139,6 @@ export function queryResource(runner: Runner) {
     return output;
   };
 }
+
+/** Composed read-only roster and accounting query. */
+export type QueryResource = (input: WorkforceQuery) => Promise<WorkforceQueryResult>;

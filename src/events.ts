@@ -8,11 +8,12 @@ import type {
   WorkIssue,
   BreakInterval,
 } from './model.js';
-import { readers, insert } from './resources.js';
+import { readers, insert, type ReadResource } from './resources.js';
 import { dataOf, type Runner, type Session } from './session.js';
 import { arrangementIndex, resolveSubject, type ArrangementIndex } from './subject.js';
 import { sourceKey } from './store-selectors.js';
 
+/** Immutable clock evidence; use the external system and source ID for repeat imports. */
 export type EventInput = Omit<CreateInput<WorkEvent>, 'engagementId'> & {
   readonly engagementId?: string;
 };
@@ -45,15 +46,18 @@ async function ingest(
   }
   return insert(session, 'events', normalized);
 }
+/** Immutable evidence ingestion for external clocks. */
 export function eventResource(runner: Runner) {
   return {
     ...readers(runner, 'events'),
+    /** Record one immutable clock or break event using a stable external source identity. */
     record(input: CommandContext & EventInput) {
       const { commandId, actorId, ...value } = input;
       return runner.run('events.record', input, async (session) =>
         ingest(session, value, (await session.find('events', { source: value.source }))[0]),
       );
     },
+    /** Record a batch of immutable events; exact source reimports are idempotent. */
     recordMany(input: CommandContext & { readonly values: readonly EventInput[] }) {
       return runner.run('events.recordMany', input, async (session) => {
         const people = new Set<string>(),
@@ -81,6 +85,7 @@ export function eventResource(runner: Runner) {
     },
   };
 }
+/** Proposed records and unresolved issues derived from an evidence stream. */
 export interface EventReconciliation {
   readonly records: readonly CreateInput<WorkRecord>[];
   readonly issues: readonly WorkIssue[];
@@ -199,3 +204,6 @@ export function reconcileWorkEvents(events: readonly WorkEvent[]): EventReconcil
   if (open) finish(null);
   return { records, issues };
 }
+
+/** Immutable evidence ingestion for external clocks. */
+export type EventResource = ReadResource<WorkEvent> & ReturnType<typeof eventResource>;

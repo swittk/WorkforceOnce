@@ -165,7 +165,9 @@ function undoWrite({ table, value, previous }: AppliedWrite): void {
  * Executable reference adapter, isolated by scope and indexed by identity/person/source.
  * Overlap predicates filter the selected person buckets. Production providers use
  * native interval indexes for long histories; this adapter is intended for tests
- * and small embedded workloads. Methods have no await between read and publication.
+ * and small embedded workloads. Data is lost when the instance is discarded.
+ * Defaults to optimistic; select { guarantee: 'atomic' } to test atomic publication.
+ * Methods have no await between read and publication.
  */
 export function createMemoryStore(options?: {
   readonly guarantee?: 'optimistic';

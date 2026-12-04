@@ -2,20 +2,37 @@ export type * from './model.js';
 export type * from './storage.js';
 export { executeCommand } from './commands.js';
 export type { WorkforceOptions } from './session.js';
-export type { FindInput, ResourcePage, ConfigInput } from './resources.js';
-export type { AssignmentInput, ActivityAssignmentInput } from './assignments.js';
-export type { RecordInput, RecordCorrection, ConfirmationInput } from './attendance.js';
-export type { ExceptionInput } from './exceptions.js';
-export type { EventInput } from './events.js';
-export type { PatternInput } from './patterns.js';
+export type {
+  FindInput,
+  ResourcePage,
+  ReadResource,
+  ConfigInput,
+  ConfigResource,
+} from './resources.js';
+export type {
+  AssignmentInput,
+  ActivityAssignmentInput,
+  AssignmentResource,
+} from './assignments.js';
+export type {
+  RecordInput,
+  RecordCorrection,
+  ConfirmationInput,
+  AttendanceResource,
+} from './attendance.js';
+export type { ExceptionInput, ExceptionResource } from './exceptions.js';
+export type { EventInput, EventResource, EventReconciliation } from './events.js';
+export type { PatternInput, PatternResource } from './patterns.js';
 export type {
   ReviewAcknowledgement,
   ReviewTarget,
   EngagementReviewTarget,
   SkippedReview,
+  ReviewResource,
 } from './reviews.js';
-export type { WorkforceQuery, WorkforceQueryResult, QueryInclude } from './query.js';
-export { WorkforceError, WorkforceCommandError } from './errors.js';
+export type { WorkforceQuery, WorkforceQueryResult, QueryInclude, QueryResource } from './query.js';
+export type { TimeResource } from './calculations.js';
+export { WorkforceError, WorkforceCommandError, type ErrorCode } from './errors.js';
 export { createMemoryStore } from './memory-store.js';
 export { calculateWork, requiredContext, calculationInputKey } from './accounting.js';
 export { reconcileWorkEvents } from './events.js';
@@ -38,17 +55,65 @@ export {
   splitInterval,
 } from './intervals.js';
 import { createRunner, type WorkforceOptions } from './session.js';
-import { configResource } from './resources.js';
-import { assignmentResource } from './assignments.js';
-import { patternResource } from './patterns.js';
-import { eventResource } from './events.js';
-import { attendanceResource } from './attendance.js';
-import { exceptionResource } from './exceptions.js';
-import { timeResource } from './calculations.js';
-import { reviewResource } from './reviews.js';
-import { queryResource } from './query.js';
-/** Scope is a tenant/workspace boundary. Authorization remains the host application's responsibility. */
-export function createWorkforce(options: WorkforceOptions) {
+import { configResource, type ConfigResource } from './resources.js';
+import { assignmentResource, type AssignmentResource } from './assignments.js';
+import { patternResource, type PatternResource } from './patterns.js';
+import { eventResource, type EventResource } from './events.js';
+import { attendanceResource, type AttendanceResource } from './attendance.js';
+import { exceptionResource, type ExceptionResource } from './exceptions.js';
+import { timeResource, type TimeResource } from './calculations.js';
+import { reviewResource, type ReviewResource } from './reviews.js';
+import { queryResource, type QueryResource } from './query.js';
+/** The application-facing API: plan work, record what happened, calculate and review.
+ * All resources share one tenant, actor configuration and storage adapter.
+ */
+export interface Workforce {
+  /** Reusable work categories, such as clinic, ward duty or administration. */
+  activities: ConfigResource<'activities'>;
+  /** Working days, rest days and dated holiday overrides. */
+  calendars: ConfigResource<'calendars'>;
+  /** Working-time thresholds, paid-break treatment and time labels. */
+  policies: ConfigResource<'policies'>;
+  /** Effective working arrangements that select a person's calendar and policy. */
+  arrangements: ConfigResource<'arrangements'>;
+  /** Repeat a shift or activity on selected dates; preview before creating assignments. */
+  patterns: PatternResource;
+  /** Concrete planned work: create, publish, reschedule, copy, swap or cancel. */
+  assignments: AssignmentResource;
+  /** Immutable check-in, check-out and break evidence, when using clock events. */
+  events: EventResource;
+  /** Actual work: record, confirm a plan, reconcile events, correct or void. */
+  attendance: AttendanceResource;
+  /** Explicit leave and absence; request, approve, reject or cancel. */
+  exceptions: ExceptionResource;
+  /** Calculate physical and policy-classified quantities without changing records. */
+  time: TimeResource;
+  /** Save a reviewed result, detect later changes, and reopen for reapproval. */
+  reviews: ReviewResource;
+  /**
+   * Load selected views together. Raw location/activity filters narrow displayed facts, never the
+   * accounting evidence.
+   */
+  query: QueryResource;
+}
+
+/**
+ * Bind a workforce facade to one application scope and storage adapter.
+ *
+ * Start with a person ID and either a planned assignment or actual attendance.
+ * Calendars, arrangements and policies may be configured later. Missing policy
+ * leaves worked time unclassified rather than assuming regular or overtime.
+ * Authentication and permission checks belong to the host.
+ *
+ * @example
+ * const workforce = createWorkforce({
+ *   store: createMemoryStore(),
+ *   scopeId: 'workspace-a',
+ *   actorId: 'supervisor',
+ *   defaultTimeZone: 'Asia/Bangkok',
+ * });
+ */
+export function createWorkforce(options: WorkforceOptions): Workforce {
   const runner = createRunner(options);
   return {
     activities: configResource(runner, 'activities'),
@@ -65,4 +130,3 @@ export function createWorkforce(options: WorkforceOptions) {
     query: queryResource(runner),
   };
 }
-export type Workforce = ReturnType<typeof createWorkforce>;

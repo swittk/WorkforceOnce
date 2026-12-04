@@ -258,8 +258,13 @@ export function assignmentContext(
   return window;
 }
 
-/** Complete fetch envelope. First resolve policy context, then pass approved
- * exceptions to include their full planned-work evidence. */
+/**
+ * Determine the complete fact-fetch envelope for the pure calculation API.
+ * First call with arrangements and policies, fetch overlapping exceptions,
+ * then call again with those exceptions to extend planned-work coverage
+ * for date-based leave/absence. Attendance needs only the accounting context.
+ * The requested report remains unchanged; this returns physical read bounds.
+ */
 export function requiredContext(
   input: ContextInput & { readonly exceptions?: readonly WorkException[] },
 ): Interval {

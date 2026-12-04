@@ -29,7 +29,9 @@
     "SCOPE.md",
     "STORAGE.md",
     "ASSURANCE.md",
-    "examples"
+    "examples",
+    "SKILL.md",
+    "ARCHITECTURE.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

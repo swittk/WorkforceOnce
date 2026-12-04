@@ -7,9 +7,13 @@ import type {
   WorkPattern,
 } from './model.js';
 import { expandWorkPattern } from './planning.js';
-import { configResource, insert } from './resources.js';
+import { configResource, insert, type ConfigResource } from './resources.js';
 import type { Runner, Session } from './session.js';
 import { arrangementIndex, resolveSubject, type ArrangementIndex } from './subject.js';
+/**
+ * A recurring work rule with an authored anchor date and local segments; missing segments/labels
+ * may come from the activity.
+ */
 export type PatternInput = Omit<
   CreateInput<WorkPattern>,
   | 'engagementId'
@@ -49,15 +53,21 @@ async function patternValue(
     recurrence: { ...value.recurrence, interval: value.recurrence.interval ?? 1 },
   };
 }
+/** Repeatable work rules and explicit occurrence creation. */
 export function patternResource(runner: Runner) {
   return {
     ...configResource(runner, 'patterns'),
+    /**
+     * Create a recurring work rule. Segments and labels may be inherited from its activity; the
+     * rule alone creates no expected work.
+     */
     create(input: CommandContext & PatternInput) {
       const { commandId, actorId, ...value } = input;
       return runner.run('patterns.create', input, async (session) =>
         insert(session, 'patterns', await patternValue(session, value)),
       );
     },
+    /** Create multiple recurring rules using batched person and activity lookups. */
     createMany(input: CommandContext & { readonly values: readonly PatternInput[] }) {
       return runner.run('patterns.createMany', input, async (session) => {
         const ids = new Set<string>(),
@@ -78,6 +88,7 @@ export function patternResource(runner: Runner) {
         return result;
       });
     },
+    /** Expand the selected rule inside a bounded physical window without persisting assignments. */
     async preview(input: {
       readonly id: string;
       readonly window: Interval;
@@ -90,6 +101,10 @@ export function patternResource(runner: Runner) {
         input.state ?? runner.options.defaultAssignmentState ?? 'draft',
       );
     },
+    /**
+     * Create missing concrete occurrences of the selected pattern revision. Existing occurrences,
+     * including cancelled ones, are returned unchanged.
+     */
     materialize(
       input: CommandContext & {
         readonly id: string;
@@ -133,3 +148,10 @@ export function patternResource(runner: Runner) {
     },
   };
 }
+
+/** Repeatable work rules and explicit occurrence creation. */
+export type PatternResource = Pick<
+  ConfigResource<'patterns'>,
+  'get' | 'find' | 'history' | 'revise'
+> &
+  ReturnType<typeof patternResource>;

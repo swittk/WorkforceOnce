@@ -1,37 +1,41 @@
 # WorkforceOnce
 
-A TypeScript library for planned work, attendance and working-time accounting.
-It separates expected work, reported facts and reviewed quantities.
+Plan who should work, record who actually worked, calculate their time, and
+save a reviewed result. A TypeScript library with no runtime dependencies.
 
-**Initial draft.** Standard JavaScript ES2022 modules and Intl time-zone data; no runtime dependencies. Supports compatible browsers and JavaScript runtimes (including Node.js 18 and later). Licensing
-is undecided and the package is not published. Development proposals target
-**premaster**. **master** is reserved for stable accepted source.
+WorkforceOnce is not an HR database or payroll engine. Your application owns
+people, organizations, permission checks, pay rates and screens. The library
+owns work records, time calculations and their revision history.
 
-## What it owns
+**Status:** unpublished initial draft, ES2022 ESM, Node.js 18+ and compatible
+browsers. Licensing is undecided. Run examples from a checkout; no published
+package installation is currently available.
 
-- Work activity definitions, explicit assignments and bounded recurring patterns.
-- Effective working arrangements, work/rest/holiday calendars and time policies.
-- Immutable imported events, attendance records, breaks, leave and absence.
-- Deterministic worked, credited, standby and overtime quantities.
-- Reviewed snapshots, deliberate corrections, history and stale-review detection.
-- A small storage contract with a reference in-memory adapter.
+## Start with three concepts
 
-The host supplies people, permissions, screens and durable storage.
-Compensation consumes quantities and provenance; money, payroll, taxes,
-benefit balances and jurisdictional compliance are outside this library.
-Scheduling optimization is also outside the library.
+| Concept    | In plain language                                                | Resource    |
+| ---------- | ---------------------------------------------------------------- | ----------- |
+| Assignment | What someone is scheduled to do, and when                        | assignments |
+| Attendance | What actually happened                                           | attendance  |
+| Review     | A saved, checked set of calculated hours and supporting evidence | reviews     |
 
-## Start
+You do not need to configure HR policies or model employment contracts to start.
+Use the existing person ID from your application. By default each person has
+one engagement called `default`. Configure overtime and working-day rules only
+when your workflow needs them.
+
+## Quick start
 
 From a checkout:
 
 ```sh
 npm ci
-npm run check
-node examples/basic.mjs
+npm run build
+node examples/quickstart.mjs
 ```
 
-The package root exports a resource facade and standalone pure functions:
+The examples use the local build. In an application with the package available,
+import its root entry point:
 
 ```ts
 import { createWorkforce, createMemoryStore } from '@workforceonce/core';
@@ -40,76 +44,150 @@ const workforce = createWorkforce({
   scopeId: 'workspace-a',
   store: createMemoryStore(),
   actorId: 'supervisor',
-  defaultTimeZone: 'UTC',
-  defaultAssignmentState: 'published',
+  defaultTimeZone: 'Asia/Bangkok',
 });
 
-await workforce.assignments.create({
+// 1. Schedule someone to work.
+const plan = await workforce.assignments.create({
   commandId: 'plan-001',
   id: 'assignment-001',
   personId: 'person-a',
-  startMs: Date.parse('2026-11-02T08:00:00Z'),
-  endMs: Date.parse('2026-11-02T16:00:00Z'),
+  startMs: Date.parse('2026-12-07T08:00:00+07:00'),
+  endMs: Date.parse('2026-12-07T17:00:00+07:00'),
+  breaks: [
+    {
+      startMs: Date.parse('2026-12-07T12:00:00+07:00'),
+      endMs: Date.parse('2026-12-07T13:00:00+07:00'),
+      paid: false,
+    },
+  ],
 });
 
-await workforce.attendance.confirm({
+const published = await workforce.assignments.publish({
+  commandId: 'publish-001',
+  id: plan.id,
+  expectedRevision: plan.revision,
+});
+
+// 2. Confirm only after someone verifies the planned shift actually happened.
+const actual = await workforce.attendance.confirm({
   commandId: 'confirm-001',
-  assignmentId: 'assignment-001',
-  expectedAssignmentRevision: 1,
+  assignmentId: published.id,
+  expectedAssignmentRevision: published.revision,
 });
 
-const result = await workforce.time.calculate({
+// 3. Get the calculated quantities for the requested local day.
+const query = {
   personIds: ['person-a'],
-  startMs: Date.parse('2026-11-02T00:00:00Z'),
-  endMs: Date.parse('2026-11-03T00:00:00Z'),
-});
+  startMs: Date.parse('2026-12-07T00:00:00+07:00'),
+  endMs: Date.parse('2026-12-08T00:00:00+07:00'),
+};
+const result = await workforce.time.calculate(query);
+
+console.log(result.summaries[0].workedMs / 3_600_000); // 8
 ```
 
-Raw work can be recorded and reviewed without an arrangement; missing configuration is advisory and time remains explicitly unclassified. [examples/basic.mjs](examples/basic.mjs) includes the calendar, policy
-and arrangement needed for a complete reviewable workflow.
+This records eight elapsed worked hours. Because no time policy was configured,
+the eight hours are **unclassified**, rather than automatically regular or
+overtime. Missing optional configuration produces advisory issues, not a
+requirement to implement a complete HR system first.
 
-## Rules that matter
+If actual attendance differs from the plan, record the observed start/end and
+breaks with `attendance.record` instead of confirming a false shift. Correct an
+existing record with `attendance.correct`; do not create a duplicate record.
 
-Intervals are half-open integer epoch milliseconds. Local dates and IANA time
-zones are explicit. No Temporal global is required. A roster date can differ
-from the physical date of part of an overnight assignment.
+The runnable [quickstart](examples/quickstart.mjs) also approves the result and
+demonstrates how a later correction makes the review stale. See
+[examples/basic.mjs](examples/basic.mjs) for calendar, policy and arrangement
+setup, plus a configured approval workflow.
 
-Published plans describe expected work. Missing attendance stays unexplained.
-Confirming a plan records its exact revision. Later plan edits do not change
-recorded attendance.
+## Choose the API by the job
 
-Physical work is a union, so overlapping activity records do not multiply hours.
-Paid breaks can receive credit but remain breaks. Daily overtime is classified
-first; weekly thresholds apply to remaining non-daily-overtime work. Complete
-applicable days/weeks are calculated before clipping to the requested report.
+| I want to…                                                   | Use                                                                                  |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| Record a worked shift without a roster                       | `attendance.record`                                                                  |
+| Create or change a roster                                    | `assignments.createMany`, `publishMany`, `reschedule`, `copy`, `swap`, `cancel`      |
+| Reuse an activity or recurring schedule                      | `assignments.createFromActivity`, `patterns.preview`, `patterns.materialize`         |
+| Import attendance or raw clock events                        | `attendance.import`, or `events.recordMany` followed by `attendance.reconcileEvents` |
+| Mark leave or an explicit absence                            | `exceptions.record`, then approve requested leave                                    |
+| Show contractual hours for a person                          | `time.summarize`                                                                     |
+| Show actual elapsed hours across their working relationships | `time.summarizePeople`                                                               |
+| Investigate missing time or explain quantities               | `time.calculate`                                                                     |
+| Load a roster and attendance report together                 | `workforce.query`                                                                    |
+| Save the reviewed period and detect later edits              | `reviews.approve`, `approveMany`, `status`, `reopen`                                 |
 
-Mutations default to optimistic record writes; optional atomic command publication
-uses the same plan and domain checks. An interrupted optimistic command resumes
-its saved plan without duplicating applied revisions. Every
-mutation has an actor and command identity. Corrections require a reason
-and expected revision. Approved reviews preserve output and input references.
-Later corrections or inserted facts can make them stale; reopening is explicit.
+Persisted-record resources have current-record reads and history. Mutating commands use a
+stable `commandId`; retry the same operation with the same input and identity.
+Use the returned revision for later edits, rather than guessing it. A
+configuration revision replaces its complete value; attendance corrections
+are partial patches. Corrections require a reason.
 
-Engagement summaries retain independent policies and credited quantities.
-Person summaries union planned, worked and standby intervals across selected
-engagements and warn about overlapping active work. Use
-time.summarizePeople(query) for physical elapsed quantities, not a sum of
-contract-specific hours.
+## Optional configuration, in ordinary language
 
-Adapter authors can import the development-only
-runWorkforceStoreConformance suite from the ./conformance subpath. See
-[STORAGE.md](STORAGE.md) for the isolated-store fixture contract.
+- **Activity:** a reusable kind of work, such as clinic, ward duty or
+  administration. It can provide default shift segments and labels.
+- **Calendar:** which local dates are working days, rest days or holidays.
+- **Policy:** how working time is classified, including daily/weekly overtime,
+  whether marked-paid breaks receive credit, and clock-window labels.
+- **Engagement:** an independent working relationship with its own accounting
+  policy. One person usually needs only the default engagement, even when
+  working multiple shifts, departments or branches. Use multiple engagements
+  only when their working relationships really need independent accounting.
+- **Arrangement:** the effective date range connecting a person/engagement to
+  its calendar, policy and expected-work mode.
+- **Pattern:** a recurring rule that can create assignments. It does not create
+  expected work until occurrences are materialized as published assignments.
+- **Duty:** one logical occurrence, which may contain multiple physical
+  assignment segments (for example a split shift).
+- **Exception:** explicit leave or absence, with a request/approval state.
 
-## Documentation
+## Rules that prevent surprising results
 
-- [API.md](API.md): commands, queries and integration.
-- [DOMAIN.md](DOMAIN.md): accounting rules and primary references.
-- [STORAGE.md](STORAGE.md): adapter responsibilities.
-- [SCOPE.md](SCOPE.md): supported and excluded capabilities.
-- [ASSURANCE.md](ASSURANCE.md): verification and remaining release gates.
+- All physical intervals use integer epoch milliseconds, start inclusive and
+  end exclusive. Local dates and time zones are explicit. An overnight duty
+  may have a roster date different from the physical date of its later hours.
+- Published active assignments establish expected work. Missing attendance is
+  unexplained, never automatically marked absent or confirmed as worked.
+- Actual overlapping work counts once per engagement. Worked time excludes
+  breaks; eligible paid breaks can receive credit separately. Standby is a
+  separate quantity. Daily overtime is removed before weekly overtime.
+- `time.summarize` returns one result per person/engagement. For a person's
+  elapsed time across engagements, use `time.summarizePeople`. Activity, code
+  and location subtotals may overlap. Do not add them as elapsed hours.
+- `workedMs` means actual active time; `creditedMs` is policy-counted time,
+  not a wage. `unclassifiedMs` is worked time without a resolved policy.
+- Review snapshots retain exact input revisions. Relevant corrections make
+  reviews stale, rather than rewriting the saved result. Blocking issues need
+  resolution or a reasoned acknowledgement of that exact calculation.
+- A host using the reviewed result for compensation must check its approved
+  state, freshness, unresolved issues, acknowledgements and applicable rates.
 
-Inputs and returned values are typed immutable plain data. Callers must not
-mutate them. The reference adapter is for tests and small embedded workloads;
-it is not a durable database.
+## Integration and storage
 
-Run npm run bench for reproducible synthetic calculation workloads.
+Use `createWorkforce({ store, scopeId, actorId, defaultTimeZone })` with your
+application's authenticated actor, tenant and adapter. The in-memory store
+is for examples and tests, not durable production storage. Inputs and
+outputs are immutable typed plain data.
+
+The default optimistic adapter uses ordinary indexed reads and record-level
+revision checks. A failed multi-record command can leave an applied prefix;
+retry the exact command identity and input. A transaction-capable adapter
+can optionally publish the same command atomically. Neither path requires
+an organization-wide snapshot or lock.
+
+Qualify a real adapter using the separately imported
+`runWorkforceStoreConformance` from `@workforceonce/core/conformance` on
+isolated synthetic data. See [STORAGE.md](STORAGE.md).
+
+## Read next
+
+- [API.md](API.md) — method examples, optional defaults, errors and time semantics.
+- [SKILL.md](SKILL.md) — practical guidance for an integrating developer or coding agent.
+- [DOMAIN.md](DOMAIN.md) — precise accounting rules and terminology.
+- [STORAGE.md](STORAGE.md) — adapter contracts and conformance.
+- [SCOPE.md](SCOPE.md) — responsibilities and deliberately excluded features.
+- [ASSURANCE.md](ASSURANCE.md) — verification and remaining release gates.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — where to follow a command or calculation in source.
+
+Run `npm run check` for type checking and tests, and `npm run bench` for
+reproducible full, diagnostic and quantity-only calculation benchmarks.

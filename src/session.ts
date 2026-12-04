@@ -5,15 +5,36 @@ import type { CommandContext, CreateInput, Data, Entity, Table, Tables } from '.
 import type { StoreChange, StoreQuery, WorkforceStore } from './storage.js';
 import { assertText, validateEntity } from './validation.js';
 
+/** Configuration for one application-facing facade. No global singleton or implicit application database. */
 export interface WorkforceOptions {
+  /** Application-supplied storage. The memory store is suitable for examples and tests. */
   readonly store: WorkforceStore;
+  /** Tenant/workspace identity. All reads and writes are scoped to it. */
   readonly scopeId: string;
+  /** Optional audit clock in integer epoch milliseconds; defaults to Date.now. */
   readonly clock?: () => number;
+  /**
+   * Bind an authenticated actor once, or supply actorId on every mutation. A command cannot
+   * override another bound actor.
+   */
   readonly actorId?: string;
+  /** IANA zone used when no applicable arrangement or explicit zone supplies one; final fallback UTC. */
   readonly defaultTimeZone?: string;
+  /**
+   * Fallback relationship ID when none applies; otherwise default. Multiple applicable
+   * relationships require an explicit choice.
+   */
   readonly defaultEngagementId?: string;
+  /**
+   * New plan default; draft when omitted. Set published only for workflows where creation is
+   * already authorization to schedule.
+   */
   readonly defaultAssignmentState?: 'draft' | 'published';
 }
+/**
+ * Per-command working state: scoped reads, cached identities and proposed revision changes. Writes
+ * are published by the command runner.
+ */
 export class Session {
   readonly changes: StoreChange[] = [];
   private readonly identities = new Map<Table, Map<string, Entity | undefined>>();
@@ -132,6 +153,10 @@ export interface Runner {
   ): Promise<T>;
   session(): Session;
 }
+/**
+ * Bind scope/actor defaults, recover an existing receipt before planning, then publish one command
+ * plan through the chosen store guarantee.
+ */
 export function createRunner(options: WorkforceOptions): Runner {
   assertText(options.scopeId, 'scopeId');
   if (options.actorId !== undefined) assertText(options.actorId, 'actorId');

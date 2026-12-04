@@ -1,3 +1,4 @@
+/** Stable domain error codes for application-level handling; do not parse error message text. */
 export type ErrorCode =
   | 'INVALID_INTERVAL'
   | 'INVALID_DATE'
@@ -13,6 +14,10 @@ export type ErrorCode =
   | 'INCOMPLETE_CONTEXT'
   | 'REVIEW_BLOCKED'
   | 'LIMIT_EXCEEDED';
+/**
+ * Rejected operation or invalid domain input. Calculation discrepancies are returned separately as
+ * WorkIssue values.
+ */
 export class WorkforceError extends Error {
   constructor(
     readonly code: ErrorCode,
