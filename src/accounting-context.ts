@@ -15,7 +15,8 @@ import type {
   WorkTimePolicy,
 } from './model.js';
 import { assertInterval, overlaps, unionIntervals } from './intervals.js';
-import { expandCalculationContext, localDayInterval, startOfLocalDate } from './time.js';
+import { localDayInterval } from './time.js';
+import { AccountingDates } from './accounting-dates.js';
 import { intersectSortedIntervals, overlap } from './accounting-sweep.js';
 
 export interface FactGroup {
@@ -36,22 +37,22 @@ export function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-export function arrangementRange(arrangement: WorkArrangement): Interval {
+export function arrangementRange(arrangement: WorkArrangement, dates: AccountingDates): Interval {
   return {
-    startMs: startOfLocalDate(arrangement.effectiveFrom, arrangement.timeZone),
+    startMs: dates.start(arrangement.effectiveFrom, arrangement.timeZone),
     endMs: arrangement.effectiveTo
-      ? startOfLocalDate(arrangement.effectiveTo, arrangement.timeZone)
+      ? dates.start(arrangement.effectiveTo, arrangement.timeZone)
       : Infinity,
   };
 }
 
-export function exceptionRange(exception: WorkException): Interval {
+export function exceptionRange(exception: WorkException, dates: AccountingDates): Interval {
   const period = exception.period;
   return period.kind === 'interval'
     ? period
     : {
-        startMs: startOfLocalDate(period.startDate, period.timeZone),
-        endMs: startOfLocalDate(period.endDate, period.timeZone),
+        startMs: dates.start(period.startDate, period.timeZone),
+        endMs: dates.start(period.endDate, period.timeZone),
       };
 }
 
@@ -65,8 +66,23 @@ function selector(
 }
 
 type Owner = { readonly personId: string; readonly engagementId: string };
-function ownerKey(value: Owner): string {
-  return JSON.stringify([value.personId, value.engagementId]);
+/** The two identifiers are opaque; use their native keys, not a serialized tuple per fact. */
+class OwnerIndex<T> {
+  private readonly people = new Map<string, Map<string, T>>();
+  get(owner: Owner): T | undefined {
+    return this.people.get(owner.personId)?.get(owner.engagementId);
+  }
+  set(owner: Owner, value: T): void {
+    let engagements = this.people.get(owner.personId);
+    if (!engagements) {
+      engagements = new Map();
+      this.people.set(owner.personId, engagements);
+    }
+    engagements.set(owner.engagementId, value);
+  }
+  *values(): IterableIterator<T> {
+    for (const engagements of this.people.values()) yield* engagements.values();
+  }
 }
 function envelope(a: Interval, b: Interval): Interval {
   return { startMs: Math.min(a.startMs, b.startMs), endMs: Math.max(a.endMs, b.endMs) };
@@ -83,24 +99,29 @@ interface EngagementContext {
 export interface AccountingContextPlan {
   readonly query: WorkQuery;
   readonly window: Interval;
-  readonly engagements: ReadonlyMap<string, EngagementContext>;
+  readonly engagements: OwnerIndex<EngagementContext>;
+  readonly dates: AccountingDates;
 }
 interface ContextInput {
   readonly query: WorkQuery;
   readonly arrangements: readonly WorkArrangement[];
   readonly policies: readonly WorkTimePolicy[];
 }
-function countingWeek(atMs: number, row: DatedArrangement): Interval {
-  return expandCalculationContext({
-    period: { startMs: atMs, endMs: atMs + 1 },
-    timeZone: row.arrangement.timeZone,
-    weekStartsOn: row.policy!.weekStartsOn,
-    weekly: true,
-  });
+function countingWeek(atMs: number, row: DatedArrangement, dates: AccountingDates): Interval {
+  return dates.expand(
+    { startMs: atMs, endMs: atMs + 1 },
+    row.arrangement.timeZone,
+    row.policy!.weekStartsOn,
+    true,
+  );
 }
 /** A transition is ambiguous only when either active weekly policy's counting
  * week contains time governed by the other arrangement. A gap alone is not a conflict. */
-function transitionWindow(old: DatedArrangement, next: DatedArrangement): Interval | undefined {
+function transitionWindow(
+  old: DatedArrangement,
+  next: DatedArrangement,
+  dates: AccountingDates,
+): Interval | undefined {
   if (!Number.isFinite(old.range.endMs)) return;
   const a = old.arrangement,
     b = next.arrangement;
@@ -114,11 +135,11 @@ function transitionWindow(old: DatedArrangement, next: DatedArrangement): Interv
   const oldWeek =
     old.policy?.weeklyThresholdMinutes === undefined
       ? undefined
-      : countingWeek(old.range.endMs - 1, old);
+      : countingWeek(old.range.endMs - 1, old, dates);
   const newWeek =
     next.policy?.weeklyThresholdMinutes === undefined
       ? undefined
-      : countingWeek(next.range.startMs, next);
+      : countingWeek(next.range.startMs, next, dates);
   if (!(oldWeek && overlaps(oldWeek, next.range)) && !(newWeek && overlaps(newWeek, old.range)))
     return;
   return oldWeek && newWeek ? envelope(oldWeek, newWeek) : (oldWeek ?? newWeek);
@@ -128,19 +149,19 @@ function transitionWindow(old: DatedArrangement, next: DatedArrangement): Interv
 export function prepareAccountingContext(input: ContextInput): AccountingContextPlan {
   const { query } = input;
   assertInterval(query);
+  const dates = new AccountingDates();
   const selected = selector(query);
   const policies = new Map<string, WorkTimePolicy>();
   for (const policy of input.policies) policies.set(policy.id, policy);
-  const byOwner = new Map<string, DatedArrangement[]>();
+  const byOwner = new OwnerIndex<DatedArrangement[]>();
   for (const arrangement of input.arrangements) {
     if (!selected(arrangement)) continue;
-    const range = arrangementRange(arrangement);
+    const range = arrangementRange(arrangement, dates);
     if (range.startMs >= range.endMs) continue;
-    const key = ownerKey(arrangement);
-    let rows = byOwner.get(key);
+    let rows = byOwner.get(arrangement);
     if (!rows) {
       rows = [];
-      byOwner.set(key, rows);
+      byOwner.set(arrangement, rows);
     }
     rows.push({
       arrangement,
@@ -148,31 +169,21 @@ export function prepareAccountingContext(input: ContextInput): AccountingContext
       policy: arrangement.policyId === undefined ? undefined : policies.get(arrangement.policyId),
     });
   }
-  const engagements = new Map<string, EngagementContext>();
+  const engagements = new OwnerIndex<EngagementContext>();
   let window: Interval = { startMs: query.startMs, endMs: query.endMs };
-  for (const [key, rows] of byOwner) {
+  for (const rows of byOwner.values()) {
     let context: Interval = { startMs: query.startMs, endMs: query.endMs };
     for (const row of rows) {
       const { arrangement, range, policy } = row;
       const weekly = policy?.weeklyThresholdMinutes !== undefined;
       const candidate = weekly
-        ? expandCalculationContext({
-            period: query,
-            timeZone: arrangement.timeZone,
-            weekStartsOn: policy!.weekStartsOn,
-            weekly: true,
-          })
+        ? dates.expand(query, arrangement.timeZone, policy!.weekStartsOn, true)
         : query;
       const relevant = overlap(candidate, range);
       if (!relevant) continue;
       context = envelope(
         context,
-        expandCalculationContext({
-          period: relevant,
-          timeZone: arrangement.timeZone,
-          weekStartsOn: policy?.weekStartsOn ?? 1,
-          weekly,
-        }),
+        dates.expand(relevant, arrangement.timeZone, policy?.weekStartsOn ?? 1, weekly),
       );
     }
     // Check original effective boundaries, not clipped calendar segments.
@@ -186,7 +197,7 @@ export function prepareAccountingContext(input: ContextInput): AccountingContext
     for (let i = 1; i < rows.length; i++) {
       const old = rows[i - 1]!,
         next = rows[i]!;
-      const conflict = transitionWindow(old, next);
+      const conflict = transitionWindow(old, next, dates);
       if (!conflict || !overlaps(conflict, seed)) continue;
       context = envelope(context, conflict);
       const ids = new Set([
@@ -206,14 +217,14 @@ export function prepareAccountingContext(input: ContextInput): AccountingContext
         interval: conflict,
       });
     }
-    engagements.set(key, { context, policyIssues });
+    engagements.set(rows[0]!.arrangement, { context, policyIssues });
     window = envelope(window, context);
   }
-  return { query, window, engagements };
+  return { query, window, engagements, dates };
 }
 
 function contextFor(plan: AccountingContextPlan, value: Owner): Interval {
-  return plan.engagements.get(ownerKey(value))?.context ?? plan.query;
+  return plan.engagements.get(value)?.context ?? plan.query;
 }
 
 /** Date-based exceptions require the complete planned work in their own period,
@@ -227,7 +238,7 @@ export function assignmentContext(
   for (const exception of exceptions) {
     if (!selected(exception) || exception.state !== 'approved' || exception.period.kind !== 'dates')
       continue;
-    const range = exceptionRange(exception);
+    const range = exceptionRange(exception, plan.dates);
     if (overlaps(range, contextFor(plan, exception))) window = envelope(window, range);
   }
   return window;
@@ -263,8 +274,8 @@ export function collectGroups(
   readonly inputs: readonly InputReference[];
 } {
   const selected = selector(query);
-  const groups = new Map<string, FactGroup>();
-  const references = new Map<string, InputReference>();
+  const groups = new OwnerIndex<FactGroup>();
+  const references = new Map<FactTable, Map<string, InputReference>>();
   const recordedEvents = new Set<string>();
   const contextEventIds = new Set<string>();
   for (const event of facts.events) {
@@ -272,15 +283,15 @@ export function collectGroups(
     const context = contextFor(plan, event);
     if (event.atMs >= context.startMs && event.atMs < context.endMs) contextEventIds.add(event.id);
   }
-  const groupFor = (value: { personId: string; engagementId: string }): FactGroup => {
-    const key = ownerKey(value);
-    let group = groups.get(key);
+  const groupFor = (value: Owner): FactGroup => {
+    let group = groups.get(value);
     if (!group) {
+      const engagement = plan.engagements.get(value);
       group = {
         personId: value.personId,
         engagementId: value.engagementId,
-        context: contextFor(plan, value),
-        policyIssues: plan.engagements.get(key)?.policyIssues ?? [],
+        context: engagement?.context ?? query,
+        policyIssues: engagement?.policyIssues ?? [],
         leaveRanges: [],
         inputs: [],
         arrangements: [],
@@ -289,19 +300,26 @@ export function collectGroups(
         events: [],
         exceptions: [],
       };
-      groups.set(key, group);
+      groups.set(value, group);
     }
     return group;
   };
   const reference = (table: FactTable, value: Entity, group?: FactGroup): void => {
     const ref = { table, id: value.id, revision: value.revision };
     if (perEngagement) group?.inputs.push(ref);
-    else references.set(JSON.stringify([table, value.id]), ref);
+    else {
+      let rows = references.get(table);
+      if (!rows) {
+        rows = new Map();
+        references.set(table, rows);
+      }
+      rows.set(value.id, ref);
+    }
   };
   for (const arrangement of facts.arrangements) {
     if (
       !selected(arrangement) ||
-      !overlaps(contextFor(plan, arrangement), arrangementRange(arrangement))
+      !overlaps(contextFor(plan, arrangement), arrangementRange(arrangement, plan.dates))
     )
       continue;
     const group = groupFor(arrangement);
@@ -310,7 +328,7 @@ export function collectGroups(
   }
   for (const exception of facts.exceptions) {
     if (!selected(exception) || exception.state !== 'approved') continue;
-    const range = exceptionRange(exception);
+    const range = exceptionRange(exception, plan.dates);
     if (!overlaps(range, contextFor(plan, exception))) continue;
     const group = groupFor(exception);
     group.exceptions.push(exception);
@@ -324,11 +342,11 @@ export function collectGroups(
   }
   for (const assignment of facts.assignments) {
     if (!selected(assignment) || assignment.state !== 'published') continue;
-    const context = contextFor(plan, assignment);
-    const existing = groups.get(ownerKey(assignment));
+    const existing = groups.get(assignment);
+    const context = existing?.context ?? contextFor(plan, assignment);
     if (
       !overlaps(assignment, context) &&
-      !overlaps(localDayInterval(assignment.rosterDate, assignment.timeZone), query) &&
+      !overlaps(plan.dates.day(assignment.rosterDate, assignment.timeZone), query) &&
       !(
         assignment.kind === 'active' &&
         existing &&
@@ -336,13 +354,14 @@ export function collectGroups(
       )
     )
       continue;
-    const group = groupFor(assignment);
+    const group = existing ?? groupFor(assignment);
     group.assignments.push(assignment);
     reference('assignments', assignment, group);
   }
   for (const record of facts.records) {
     if (!selected(record)) continue;
-    const context = contextFor(plan, record);
+    const existing = groups.get(record);
+    const context = existing?.context ?? contextFor(plan, record);
     const contributesTime =
       record.state === 'current' &&
       record.startMs < context.endMs &&
@@ -353,9 +372,9 @@ export function collectGroups(
       !ownsEvent &&
       record.state === 'current' &&
       record.endMs !== null &&
-      recordAttributedTo(record, query);
+      recordAttributedTo(record, query, (date, zone) => plan.dates.day(date, zone));
     if (!contributesTime && !ownsEvent && !contributesDuty) continue;
-    const group = groupFor(record);
+    const group = existing ?? groupFor(record);
     group.records.push(record);
     reference('records', record, group);
     for (const eventId of record.evidence.eventIds ?? []) recordedEvents.add(eventId);
@@ -403,12 +422,11 @@ export function collectGroups(
     group.events.sort((a, b) => a.atMs - b.atMs || compareText(a.id, b.id));
     group.exceptions.sort((a, b) => compareText(a.id, b.id));
   }
-  return {
-    groups: result,
-    inputs: [...references.values()].sort(
-      (a, b) => compareText(a.table, b.table) || compareText(a.id, b.id),
-    ),
-  };
+  const inputs: InputReference[] = [];
+  for (const rows of references.values())
+    for (const reference of rows.values()) inputs.push(reference);
+  inputs.sort((a, b) => compareText(a.table, b.table) || compareText(a.id, b.id));
+  return { groups: result, inputs };
 }
 
 /**

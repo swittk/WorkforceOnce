@@ -32,6 +32,7 @@ export function* sweepTime(
   const expected = new Set<TimeSpan>(),
     exceptions = new Set<TimeSpan>();
   const sets = { work, standby, break: breaks, expected, exception: exceptions };
+  const empty: readonly TimeSpan[] = [];
   let i = 0;
   while (i < events.length) {
     const startMs = events[i]!.time;
@@ -53,11 +54,11 @@ export function* sweepTime(
     yield {
       startMs,
       endMs,
-      work: [...work],
-      standby: [...standby],
-      breaks: [...breaks],
-      expected: [...expected],
-      exceptions: [...exceptions],
+      work: work.size ? [...work] : empty,
+      standby: standby.size ? [...standby] : empty,
+      breaks: breaks.size ? [...breaks] : empty,
+      expected: expected.size ? [...expected] : empty,
+      exceptions: exceptions.size ? [...exceptions] : empty,
     };
   }
 }

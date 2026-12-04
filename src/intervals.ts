@@ -73,6 +73,22 @@ export function subtractIntervals(
   left: readonly Interval[],
   right: readonly Interval[],
 ): Interval[] {
+  if (left.length === 1 && right.length <= 1) {
+    const { startMs, endMs } = left[0]!;
+    if (!(startMs < endMs)) return [];
+    const exclusion = right[0];
+    if (
+      !exclusion ||
+      !(exclusion.startMs < exclusion.endMs) ||
+      exclusion.endMs <= startMs ||
+      exclusion.startMs >= endMs
+    )
+      return [{ startMs, endMs }];
+    const result: Interval[] = [];
+    if (startMs < exclusion.startMs) result.push({ startMs, endMs: exclusion.startMs });
+    if (exclusion.endMs < endMs) result.push({ startMs: exclusion.endMs, endMs });
+    return result;
+  }
   const a = unionIntervals(left);
   const b = unionIntervals(right);
   const result: Interval[] = [];

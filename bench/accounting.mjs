@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
-import { calculateWork, requiredContext } from '../dist/accounting.js';
+import { calculateWork, calculatePreparedWork, requiredContext } from '../dist/accounting.js';
+import { prepareAccountingContext, assignmentContext } from '../dist/accounting-context.js';
+import { addLocalDays, resolveLocalDateTime } from '../dist/time.js';
 
-// Synthetic UTC baseline. Construction, validation and JSON output are untimed.
+// Synthetic UTC and Bangkok workloads. Construction, assertions and serialization are untimed.
 // Every calendar day is a workday: 08:00–18:00 with an unpaid 12:00–13:00 break.
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-const FIRST_DAY = Date.parse('2026-12-07T00:00:00Z');
+const FIRST_DATE = '2026-12-07';
 const cases = [
   { people: 10, days: 7 },
   { people: 50, days: 28 },
@@ -20,7 +22,11 @@ const metadata = (id) => ({
   updatedAtMs: 0,
 });
 
-function workload(people, days) {
+function workload(people, days, zone) {
+  const firstDay = resolveLocalDateTime({ date: FIRST_DATE, minute: 0, timeZone: zone });
+  // These two zones have no offset transition in the benchmark period.
+  const dates = [];
+  for (let d = 0; d < days; d++) dates.push(addLocalDays(FIRST_DATE, d));
   const facts = {
     activities: [],
     calendars: [{ ...metadata('calendar'), week: Array(7).fill('workday'), overrides: {} }],
@@ -52,13 +58,13 @@ function workload(people, days) {
       personId,
       engagementId,
       effectiveFrom: '2026-01-01',
-      timeZone: 'UTC',
+      timeZone: zone,
       calendarId: 'calendar',
       policyId: 'policy',
       expectation: { kind: 'assignments' },
     });
     for (let day = 0; day < days; day++) {
-      const dayStart = FIRST_DAY + day * DAY;
+      const dayStart = firstDay + day * DAY;
       const startMs = dayStart + 8 * HOUR;
       const endMs = dayStart + 18 * HOUR;
       const breaks = [{ startMs: dayStart + 12 * HOUR, endMs: dayStart + 13 * HOUR, paid: false }];
@@ -69,8 +75,8 @@ function workload(people, days) {
         engagementId,
         startMs,
         endMs,
-        rosterDate: new Date(dayStart).toISOString().slice(0, 10),
-        timeZone: 'UTC',
+        rosterDate: dates[day],
+        timeZone: zone,
         kind: 'active',
         breaks,
         classificationCodes: [],
@@ -92,7 +98,7 @@ function workload(people, days) {
       });
     }
   }
-  const query = { startMs: FIRST_DAY, endMs: FIRST_DAY + days * DAY, personIds };
+  const query = { startMs: firstDay, endMs: firstDay + days * DAY, personIds };
   const context = requiredContext({
     query,
     arrangements: facts.arrangements,
@@ -152,47 +158,73 @@ function verify(result, people, days) {
   };
 }
 
-const results = [];
-for (const { people, days } of cases) {
-  const input = workload(people, days);
-  verify(calculateWork(input), people, days);
-  const samplesMs = [];
-  let result;
-  let validation;
-  for (let sample = 0; sample < 3; sample++) {
-    const began = performance.now();
-    result = calculateWork(input);
-    samplesMs.push(performance.now() - began);
-    validation = verify(result, people, days);
-  }
-  const medianMs = [...samplesMs].sort((a, b) => a - b)[1];
-  const inputCounts = Object.fromEntries(
-    Object.entries(input.facts).map(([table, values]) => [table, values.length]),
-  );
-  results.push({
-    people,
-    days,
-    inputCounts,
-    outputCounts: {
-      entries: result.entries.length,
-      summaries: result.summaries.length,
-      personSummaries: result.personSummaries.length,
-      issues: result.issues.length,
-    },
-    samplesMs: samplesMs.map((value) => Number(value.toFixed(3))),
-    medianMs: Number(medianMs.toFixed(3)),
-    ...validation,
+function calculateSummary(input) {
+  const plan = prepareAccountingContext({
+    query: input.query,
+    arrangements: input.facts.arrangements,
+    policies: input.facts.policies,
   });
+  return calculatePreparedWork(
+    input.facts,
+    plan,
+    assignmentContext(plan, input.facts.exceptions),
+    false,
+  );
+}
+const results = [];
+const samples = 7;
+for (const zone of ['UTC', 'Asia/Bangkok']) {
+  for (const { people, days } of cases) {
+    const input = workload(people, days, zone);
+    const full = calculateWork(input);
+    const summary = calculateSummary(input);
+    const validation = verify(full, people, days);
+    assert.deepEqual(summary, { ...full, entries: [] });
+    const samplesMs = [];
+    const summarySamplesMs = [];
+    for (let sample = 0; sample < samples; sample++) {
+      let began = performance.now();
+      const detailed = calculateWork(input);
+      samplesMs.push(performance.now() - began);
+      began = performance.now();
+      const summarized = calculateSummary(input);
+      summarySamplesMs.push(performance.now() - began);
+      assert.deepEqual(summarized, { ...detailed, entries: [] });
+      verify(detailed, people, days);
+    }
+    const median = (values) =>
+      Number([...values].sort((a, b) => a - b)[values.length >> 1].toFixed(3));
+    const inputCounts = Object.fromEntries(
+      Object.entries(input.facts).map(([table, values]) => [table, values.length]),
+    );
+    results.push({
+      people,
+      days,
+      timeZone: zone,
+      inputCounts,
+      outputCounts: {
+        entries: full.entries.length,
+        summaries: full.summaries.length,
+        personSummaries: full.personSummaries.length,
+        issues: full.issues.length,
+      },
+      samplesMs: samplesMs.map((value) => Number(value.toFixed(3))),
+      summarySamplesMs: summarySamplesMs.map((value) => Number(value.toFixed(3))),
+      medianMs: median(samplesMs),
+      summaryMedianMs: median(summarySamplesMs),
+      ...validation,
+    });
+  }
 }
 console.log(
   JSON.stringify(
     {
-      benchmark: 'calculateWork',
+      benchmark: 'calculateWork and summary-only',
       node: process.version,
-      timeZone: 'UTC',
       warmupRunsPerCase: 1,
-      measuredRunsPerCase: 3,
-      timingIncludes: 'calculateWork only; excludes fixture creation, assertions and serialization',
+      measuredRunsPerCase: samples,
+      timingIncludes:
+        'fresh accounting context and calculation; excludes fixture creation, assertions and serialization',
       results,
     },
     null,

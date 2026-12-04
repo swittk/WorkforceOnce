@@ -5,23 +5,14 @@ import type {
   WorkArrangement,
   WorkCalendar,
   WorkFacts,
-  WorkIssue,
   WorkTimePolicy,
 } from './model.js';
 import { WorkforceError } from './errors.js';
-import {
-  addLocalDays,
-  localDateAt,
-  localDateTimeAt,
-  localDayInterval,
-  resolveLocalDateTime,
-  startOfWeekDate,
-  timeZoneTransitionBoundaries,
-  weekday,
-} from './time.js';
+import { localDateTimeAt, resolveLocalDateTime, timeZoneTransitionBoundaries } from './time.js';
 import { arrangementRange, compareText } from './accounting-context.js';
 import type { FactGroup } from './accounting-context.js';
 import { overlap } from './accounting-sweep.js';
+import type { AccountingDates } from './accounting-dates.js';
 
 export interface CalendarSegment extends Interval {
   readonly arrangement?: WorkArrangement;
@@ -30,6 +21,7 @@ export interface CalendarSegment extends Interval {
   readonly dayKind: DayKind | null;
   readonly codes: readonly string[];
   readonly problems: readonly string[];
+  readonly dayKey: string;
   readonly weekKey?: string;
 }
 interface DayFragment extends Interval {
@@ -49,12 +41,15 @@ interface CalendarEvent {
 export class CalendarIndex {
   readonly policies: Map<string, WorkTimePolicy>;
   readonly calendars: Map<string, WorkCalendar>;
-  private readonly days = new Map<string, Interval>();
+  private readonly templates = new Map<string, readonly CalendarSegment[]>();
   private readonly cuts = new Map<string, readonly number[]>();
   private readonly checkedPolicies = new Set<string>();
   private readonly checkedCalendars = new Set<string>();
 
-  constructor(facts: WorkFacts) {
+  constructor(
+    facts: WorkFacts,
+    readonly dates: AccountingDates,
+  ) {
     this.policies = new Map();
     this.calendars = new Map();
     for (const policy of facts.policies) this.policies.set(policy.id, policy);
@@ -62,13 +57,37 @@ export class CalendarIndex {
   }
 
   day(date: LocalDate, zone: string): Interval {
-    const key = JSON.stringify([zone, date]);
-    let result = this.days.get(key);
-    if (!result) {
-      result = localDayInterval(date, zone);
-      this.days.set(key, result);
+    return this.dates.day(date, zone);
+  }
+
+  /** A template has identical physical boundaries and policy metadata, but
+   * the actual arrangement identity must still belong to this engagement. */
+  build(group: FactGroup, context: Interval): readonly CalendarSegment[] {
+    const fallbackZone = commonWorkZone(group);
+    if (group.arrangements.length > 1) return buildSegments(group, context, this, fallbackZone);
+    const arrangement = group.arrangements[0];
+    const relevant = arrangement && overlap(arrangementRange(arrangement, this.dates), context);
+    const key = JSON.stringify([
+      context.startMs,
+      context.endMs,
+      fallbackZone,
+      arrangement?.timeZone,
+      arrangement?.policyId,
+      arrangement?.calendarId,
+      relevant?.startMs,
+      relevant?.endMs,
+    ]);
+    const cached = this.templates.get(key);
+    if (cached) {
+      if (!arrangement) return cached;
+      const segments: CalendarSegment[] = [];
+      for (const segment of cached)
+        segments.push(segment.arrangement ? { ...segment, arrangement } : segment);
+      return segments;
     }
-    return result;
+    const segments = buildSegments(group, context, this, fallbackZone);
+    this.templates.set(key, segments);
+    return segments;
   }
 
   check(policy: WorkTimePolicy | undefined, calendar: WorkCalendar | undefined): void {
@@ -139,7 +158,7 @@ export class CalendarIndex {
         for (const minute of [window.startMinute, window.endMinute]) {
           for (const disambiguation of ['earlier', 'later'] as const) {
             const edge = resolveLocalDateTime({
-              date: minute === 1440 ? addLocalDays(date, 1) : date,
+              date: minute === 1440 ? this.dates.next(date) : date,
               minute: minute === 1440 ? 0 : minute,
               timeZone: zone,
               disambiguation,
@@ -167,25 +186,28 @@ function commonWorkZone(group: FactGroup): string {
   return zone ?? 'UTC';
 }
 
-export function buildCalendar(
+function buildSegments(
   group: FactGroup,
   context: Interval,
   index: CalendarIndex,
-): { readonly segments: readonly CalendarSegment[]; readonly issues: readonly WorkIssue[] } {
+  fallbackZone: string,
+): readonly CalendarSegment[] {
   const events: CalendarEvent[] = [
     { time: context.startMs, add: false },
     { time: context.endMs, add: false },
   ];
-  // Use a consistent authored zone for provisional labels; otherwise use UTC.
-  const fallbackZone = commonWorkZone(group);
-  for (let date = localDateAt(context.startMs, fallbackZone); ; date = addLocalDays(date, 1)) {
+  for (
+    let date = index.dates.dateAt(context.startMs, fallbackZone);
+    ;
+    date = index.dates.next(date)
+  ) {
     const day = index.day(date, fallbackZone);
     if (day.startMs >= context.endMs) break;
     if (day.endMs > context.startMs && day.endMs < context.endMs)
       events.push({ time: day.endMs, add: false });
   }
   for (const arrangement of group.arrangements) {
-    const relevant = overlap(arrangementRange(arrangement), context);
+    const relevant = overlap(arrangementRange(arrangement, index.dates), context);
     if (!relevant) continue;
     const policy =
       arrangement.policyId === undefined ? undefined : index.policies.get(arrangement.policyId);
@@ -195,9 +217,9 @@ export function buildCalendar(
         : index.calendars.get(arrangement.calendarId);
     index.check(policy, calendar);
     for (
-      let date = localDateAt(relevant.startMs, arrangement.timeZone);
+      let date = index.dates.dateAt(relevant.startMs, arrangement.timeZone);
       ;
-      date = addLocalDays(date, 1)
+      date = index.dates.next(date)
     ) {
       const day = index.day(date, arrangement.timeZone);
       if (day.startMs >= relevant.endMs) break;
@@ -209,7 +231,8 @@ export function buildCalendar(
         policy,
         calendar,
         localDate: date,
-        dayKind: calendar?.overrides[date]?.kind ?? calendar?.week[weekday(date)] ?? null,
+        dayKind:
+          calendar?.overrides[date]?.kind ?? calendar?.week[index.dates.weekday(date)] ?? null,
       };
       events.push(
         { time: physical.startMs, fragment, add: true },
@@ -223,7 +246,6 @@ export function buildCalendar(
   events.sort((a, b) => a.time - b.time || Number(a.add) - Number(b.add));
   const active = new Set<DayFragment>();
   const segments: CalendarSegment[] = [];
-  const issues = group.policyIssues;
   let i = 0;
   while (i < events.length) {
     const startMs = events[i]!.time;
@@ -244,7 +266,7 @@ export function buildCalendar(
     }
     const arrangement = chosen?.arrangement;
     const policy = chosen?.policy;
-    const localDate = chosen?.localDate ?? localDateAt(startMs, fallbackZone);
+    const localDate = chosen?.localDate ?? index.dates.dateAt(startMs, fallbackZone);
     const dayKind = chosen?.dayKind ?? null;
     const problems: string[] = [];
     if (!arrangement) problems.push('missing-arrangement');
@@ -282,16 +304,17 @@ export function buildCalendar(
       dayKind,
       codes: [...new Set(codes)],
       problems,
+      dayKey: JSON.stringify([arrangement?.timeZone ?? 'UTC', localDate]),
       ...(arrangement && policy
         ? {
             weekKey: JSON.stringify([
               arrangement.timeZone,
-              startOfWeekDate(localDate, policy.weekStartsOn),
+              index.dates.weekStart(localDate, policy.weekStartsOn),
             ]),
           }
         : {}),
     };
     segments.push(segment);
   }
-  return { segments, issues };
+  return segments;
 }

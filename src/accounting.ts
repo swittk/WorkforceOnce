@@ -20,7 +20,7 @@ import {
   assignmentContext,
 } from './accounting-context.js';
 import type { FactGroup, AccountingContextPlan } from './accounting-context.js';
-import { CalendarIndex, buildCalendar } from './accounting-calendar.js';
+import { CalendarIndex } from './accounting-calendar.js';
 import type { CalendarSegment } from './accounting-calendar.js';
 import { prepareGroup } from './accounting-segments.js';
 import type { PreparedGroup } from './accounting-segments.js';
@@ -132,7 +132,7 @@ function calculateGroup(
   readonly summary: WorkSummary;
   readonly issues: readonly WorkIssue[];
 } {
-  const prepared = prepareGroup(group, context);
+  const prepared = prepareGroup(group, context, calendars.dates);
   if (physicalSpans) {
     for (const span of prepared.spans) {
       if (
@@ -142,16 +142,16 @@ function calculateGroup(
         physicalSpans.push(span);
     }
   }
-  const calendar = buildCalendar(group, context, calendars);
+  const calendar = calendars.build(group, context);
   const entries: WorkEntry[] = [];
   const summary = emptySummary(group);
-  const issues: WorkIssue[] = [...prepared.issues, ...calendar.issues];
+  const issues: WorkIssue[] = [...prepared.issues, ...group.policyIssues];
   const days = new Map<string, number>();
   const weeks = new Map<string, number>();
   let expectedWeeklyMinutes: number | undefined;
   let consistentWeeklyExpectation = true;
   for (const value of group.arrangements) {
-    if (!overlaps(arrangementRange(value), query)) continue;
+    if (!overlaps(arrangementRange(value, calendars.dates), query)) continue;
     if (
       value.expectation.kind !== 'weekly' ||
       (expectedWeeklyMinutes !== undefined && expectedWeeklyMinutes !== value.expectation.minutes)
@@ -251,10 +251,10 @@ function calculateGroup(
   };
   let calendarCursor = 0;
   const cuts: number[] = [];
-  for (const segment of calendar.segments) cuts.push(segment.startMs, segment.endMs);
+  for (const segment of calendar) cuts.push(segment.startMs, segment.endMs);
   for (const slice of sweepTime(prepared.spans, cuts)) {
-    while (calendar.segments[calendarCursor]!.endMs <= slice.startMs) calendarCursor++;
-    const metadata = calendar.segments[calendarCursor]!;
+    while (calendar[calendarCursor]!.endMs <= slice.startMs) calendarCursor++;
+    const metadata = calendar[calendarCursor]!;
     const clipped = overlap(slice, query);
     if (metadata.problems.length) {
       const ids = new Set<string>();
@@ -302,7 +302,7 @@ function calculateGroup(
     }
 
     if (slice.work.length) {
-      const dayKey = JSON.stringify([metadata.arrangement?.timeZone ?? 'UTC', metadata.localDate]);
+      const dayKey = metadata.dayKey;
       const before = days.get(dayKey) ?? 0;
       const threshold = metadata.policy?.dailyThresholdMinutes;
       const ordinaryMs = Math.min(
@@ -423,8 +423,7 @@ function calculateGroup(
       }
     }
   }
-  for (const problem of latenessIssues(group, prepared, calendar.segments, context))
-    issues.push(problem);
+  for (const problem of latenessIssues(group, prepared, calendar, context)) issues.push(problem);
   return { entries, summary, issues };
 }
 
@@ -464,7 +463,7 @@ export function calculatePreparedWork(
 ): WorkCalculation {
   const query = plan.query;
   const selected = collectGroups(facts, query, plan);
-  const calendars = new CalendarIndex(facts);
+  const calendars = new CalendarIndex(facts, plan.dates);
   const entries: WorkEntry[] = [];
   const summaries: WorkSummary[] = [];
   const personSummaries: PersonWorkSummary[] = [];
@@ -528,7 +527,7 @@ export function* calculatePreparedEngagements(
   plan: AccountingContextPlan,
 ): IterableIterator<WorkCalculation> {
   const selected = collectGroups(facts, plan.query, plan, true);
-  const calendars = new CalendarIndex(facts);
+  const calendars = new CalendarIndex(facts, plan.dates);
   for (const group of selected.groups) {
     const query = {
       startMs: plan.query.startMs,

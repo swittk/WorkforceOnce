@@ -1,8 +1,9 @@
 import type { BreakInterval, Interval, WorkIssue } from './model.js';
 import { WorkforceError } from './errors.js';
-import { assertInterval, clipIntervals, subtractIntervals, unionIntervals } from './intervals.js';
+import { assertInterval, subtractIntervals, unionIntervals } from './intervals.js';
 import { exceptionRange } from './accounting-context.js';
 import type { FactGroup } from './accounting-context.js';
+import type { AccountingDates } from './accounting-dates.js';
 import { intersectSortedIntervals, overlap } from './accounting-sweep.js';
 import type { TimeSpan } from './accounting-sweep.js';
 
@@ -27,11 +28,21 @@ function checkBreaks(breaks: readonly BreakInterval[], owner: Interval): void {
 }
 
 /** Convert facts into interval contributions once, retaining each contributing source. */
-export function prepareGroup(group: FactGroup, context: Interval): PreparedGroup {
+export function prepareGroup(
+  group: FactGroup,
+  context: Interval,
+  dates: AccountingDates,
+): PreparedGroup {
   const spans: TimeSpan[] = [];
   const issues: WorkIssue[] = [];
   const expectedByAssignment = new Map<string, readonly Interval[]>();
-  const fullExpected: Interval[] = [];
+  // Full planned coverage is only needed for approved date-based leave/absence.
+  let fullExpected: Interval[] | undefined;
+  for (const exception of group.exceptions)
+    if (exception.period.kind === 'dates') {
+      fullExpected = [];
+      break;
+    }
   const actual: Interval[] = [];
   const exceptionCoverage: Interval[] = [];
   const reconciled = new Set<string>();
@@ -57,8 +68,8 @@ export function prepareGroup(group: FactGroup, context: Interval): PreparedGroup
     checkBreaks(assignment.breaks, assignment);
     if (assignment.kind !== 'active') continue;
     const full = subtractIntervals([assignment], assignment.breaks);
-    for (const piece of full) fullExpected.push(piece);
-    const pieces = clipIntervals(full, context);
+    if (fullExpected) for (const piece of full) fullExpected.push(piece);
+    const pieces = intersectSortedIntervals(full, context);
     expectedByAssignment.set(assignment.id, pieces);
     for (const piece of pieces) {
       spans.push({ ...piece, kind: 'expected', source: assignment });
@@ -97,7 +108,7 @@ export function prepareGroup(group: FactGroup, context: Interval): PreparedGroup
     const physical = { startMs: record.startMs, endMs: record.endMs };
     assertInterval(physical);
     checkBreaks(record.breaks, physical);
-    const pieces = clipIntervals(subtractIntervals([physical], record.breaks), context);
+    const pieces = intersectSortedIntervals(subtractIntervals([physical], record.breaks), context);
     const kind = record.kind === 'active' ? 'work' : 'standby';
     for (const piece of pieces) {
       spans.push({ ...piece, kind, source: record });
@@ -109,15 +120,15 @@ export function prepareGroup(group: FactGroup, context: Interval): PreparedGroup
     }
   }
 
-  const expectedUnion = unionIntervals(fullExpected);
+  const expectedUnion = fullExpected ? unionIntervals(fullExpected) : [];
   for (const exception of group.exceptions) {
-    const range = exceptionRange(exception);
+    const range = exceptionRange(exception, dates);
     assertInterval(range);
     const relevant = overlap(range, context);
     if (!relevant) continue;
     const dateBased = exception.period.kind === 'dates';
     const resolved = dateBased ? intersectSortedIntervals(expectedUnion, range) : [range];
-    const pieces = clipIntervals(resolved, context);
+    const pieces = intersectSortedIntervals(resolved, context);
     if (dateBased && resolved.length === 0) {
       issue(
         exception.type === 'leave' ? 'unresolved-leave' : 'unresolved-absence',

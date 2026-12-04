@@ -37,8 +37,8 @@ union, a daylight-saving boundary and the full example approval workflow.
 No browser bundler or polyfills are required.
 
 Run npm run bench for a bounded synthetic calculation benchmark. It reports
-workload size, output size and median elapsed time, with quantity conservation
-checks. Timings depend on the host, timezone database and competing workloads;
+workload size, output size and median elapsed time for full and summary-only
+calculations in UTC and Bangkok, with quantity conservation and summary parity checks. Timings depend on the host, timezone database and competing workloads;
 the benchmark excludes durable storage and application network latency.
 
 ## Before a release or production adoption
