@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemoryStore } from '../dist/memory-store.js';
+import { executeCommand } from '../dist/commands.js';
 import { assignment, entity, exception, record, at, HOUR } from './fixtures.mjs';
 
 const start = at('2026-12-07T08:00:00');
@@ -10,10 +11,8 @@ const ids = (page) => page.items.map((value) => value.id);
 
 async function commit(store, commandId, changes, extra = {}) {
   const scopeId = extra.scopeId ?? scope;
-  const expectedSnapshot = extra.expectedSnapshot ?? (await store.read(scopeId, {})).snapshotToken;
-  return store.commit({
+  return executeCommand(store, {
     scopeId,
-    expectedSnapshot,
     audit: { commandId, actorId: 'reviewer-a', atMs: start, ...extra.audit },
     payloadKey: extra.payloadKey ?? JSON.stringify(changes),
     changes,
@@ -62,35 +61,24 @@ test('storage isolates scope identities and ANDs all supplied selectors', async 
   assert.deepEqual(ids(await rows(store, 'records', {}, 'empty-scope')), []);
 });
 
-test('storage pagination has deterministic order and preserves a declared read snapshot', async () => {
+test('keyset pagination uses current rows and never a scope-wide snapshot gate', async () => {
   const store = createMemoryStore();
   await commit(
     store,
     'seed',
     ['d', 'b', 'c', 'a'].map((id) => change('records', record(id, start, start + HOUR))),
   );
-  const first = await store.read(scope, { selected: { table: 'records', limit: 2 } });
-  assert.deepEqual(ids(first.pages.selected), ['a', 'b']);
-  assert.equal(first.pages.selected.nextCursor, 'b');
-  const last = await store.read(
-    scope,
-    { selected: { table: 'records', limit: 2, afterId: first.pages.selected.nextCursor } },
-    first.snapshotToken,
-  );
-  assert.deepEqual(ids(last.pages.selected), ['c', 'd']);
-  assert.equal(last.pages.selected.nextCursor, undefined);
-  assert.equal(last.snapshotToken, first.snapshotToken);
+  const first = await rows(store, 'records', { limit: 2 });
+  assert.deepEqual(ids(first), ['a', 'b']);
+  assert.equal(first.nextCursor, 'b');
   await commit(store, 'insert-between-pages', [
     change('records', record('bb', start, start + HOUR)),
   ]);
-  await assert.rejects(
-    store.read(
-      scope,
-      { selected: { table: 'records', limit: 2, afterId: 'b' } },
-      first.snapshotToken,
-    ),
-    { code: 'SNAPSHOT_CONFLICT' },
-  );
+  const second = await rows(store, 'records', { limit: 2, afterId: first.nextCursor });
+  assert.deepEqual(ids(second), ['bb', 'c']);
+  const last = await rows(store, 'records', { afterId: second.nextCursor });
+  assert.deepEqual(ids(last), ['d']);
+  assert.equal(last.nextCursor, undefined);
 });
 
 test('storage interval reads use half-open overlap and retain open attendance records', async () => {
@@ -164,11 +152,10 @@ test('one successful batch publishes all tables, its receipt and both audit hist
     [change('assignments', plan), change('records', actual)],
     { result },
   );
-  const read = await store.read(
-    scope,
-    { plans: { table: 'assignments' }, records: { table: 'records' } },
-    receipt.snapshotToken,
-  );
+  const read = await store.read(scope, {
+    plans: { table: 'assignments' },
+    records: { table: 'records' },
+  });
   assert.deepEqual(ids(read.pages.plans), ['plan']);
   assert.deepEqual(ids(read.pages.records), ['actual']);
   assert.deepEqual((await store.command(scope, 'confirm')).result, result);
@@ -176,56 +163,38 @@ test('one successful batch publishes all tables, its receipt and both audit hist
   assert.equal((await store.history(scope, 'records', 'actual'))[0].audit.commandId, 'confirm');
 });
 
-test('a stale record revision rejects the entire batch without a partial insertion', async () => {
+test('a conflicting row stops its command without undoing already published independent rows', async () => {
   const store = createMemoryStore();
   const first = record('first', start, start + HOUR);
   await commit(store, 'seed', [change('records', first)]);
   await commit(store, 'correct', [
     change('records', { ...first, revision: 2, endMs: start + 2 * HOUR }, 1),
   ]);
-  const snapshot = (await store.read(scope, {})).snapshotToken;
   await assert.rejects(
-    commit(
-      store,
-      'invalid-batch',
-      [
-        change('records', record('new-before-failure', start, start + HOUR)),
-        change('records', { ...first, revision: 2, endMs: start + 3 * HOUR }, 1),
-      ],
-      { expectedSnapshot: snapshot },
-    ),
-    { code: 'REVISION_CONFLICT' },
+    commit(store, 'partial', [
+      change('records', record('new-before-failure', start, start + HOUR)),
+      change('records', { ...first, revision: 2, endMs: start + 3 * HOUR }, 1),
+    ]),
+    { code: 'REVISION_CONFLICT', confirmedWrites: 1, totalWrites: 2 },
   );
-  assert.deepEqual(ids(await rows(store, 'records')), ['first']);
-  assert.equal((await rows(store, 'records')).items[0].endMs, start + 2 * HOUR);
-  assert.equal((await store.history(scope, 'records', 'first')).length, 2);
-  assert.deepEqual(await store.history(scope, 'records', 'new-before-failure'), []);
-  assert.equal(await store.command(scope, 'invalid-batch'), undefined);
-  assert.equal((await store.read(scope, {})).snapshotToken, snapshot);
+  assert.deepEqual(ids(await rows(store, 'records')), ['first', 'new-before-failure']);
+  assert.equal((await store.history(scope, 'records', 'new-before-failure')).length, 1);
+  assert.equal((await store.command(scope, 'partial')).state, 'pending');
 });
 
-test('a competing commit invalidates a transaction snapshot even for a different record', async () => {
+test('unrelated concurrent commands succeed without invalidating a scope generation', async () => {
   const store = createMemoryStore();
-  const snapshot = (await store.read(scope, {})).snapshotToken;
-  await commit(store, 'winner', [change('records', record('winner', start, start + HOUR))], {
-    expectedSnapshot: snapshot,
-  });
-  await assert.rejects(
-    commit(store, 'loser', [change('records', record('loser', start, start + HOUR))], {
-      expectedSnapshot: snapshot,
-    }),
-    { code: 'SNAPSHOT_CONFLICT' },
-  );
-  assert.deepEqual(ids(await rows(store, 'records')), ['winner']);
-  assert.equal(await store.command(scope, 'loser'), undefined);
+  await Promise.all([
+    commit(store, 'one', [change('records', record('one', start, start + HOUR))]),
+    commit(store, 'two', [change('records', record('two', start, start + HOUR))]),
+  ]);
+  assert.deepEqual(ids(await rows(store, 'records')), ['one', 'two']);
 });
 
 test('an exact command retry returns its first receipt despite stale revisions and later commits', async () => {
   const store = createMemoryStore();
-  const snapshot = (await store.read(scope, {})).snapshotToken;
   const changes = [change('records', record('first', start, start + HOUR))];
   const options = {
-    expectedSnapshot: snapshot,
     payloadKey: 'same-command-payload',
     result: { accepted: 'first' },
   };
@@ -238,7 +207,11 @@ test('an exact command retry returns its first receipt despite stale revisions a
     commit(store, 'same-command', changes, { ...options, payloadKey: 'different-payload' }),
     { code: 'IDEMPOTENCY_CONFLICT' },
   );
-  assert.deepEqual(await store.command(scope, 'same-command'), first);
+  assert.deepEqual(await store.command(scope, 'same-command'), {
+    state: 'complete',
+    payloadKey: 'same-command-payload',
+    result: first,
+  });
 });
 
 test('history preserves previous values and audit reasons after correction', async () => {
@@ -285,19 +258,15 @@ test('invalid next revision, scope and repeated entity changes leave no receipt 
     ],
   ]) {
     const store = createMemoryStore();
-    const snapshot = (await store.read(scope, {})).snapshotToken;
     await assert.rejects(
-      commit(
-        store,
-        name,
-        [change('records', record('would-be-valid', start, start + HOUR)), ...changes],
-        { expectedSnapshot: snapshot },
-      ),
+      commit(store, name, [
+        change('records', record('would-be-valid', start, start + HOUR)),
+        ...changes,
+      ]),
       { code: 'INVALID_RECORD' },
     );
     assert.deepEqual(ids(await rows(store, 'records')), [], name);
     assert.equal(await store.command(scope, name), undefined, name);
-    assert.equal((await store.read(scope, {})).snapshotToken, snapshot, name);
   }
 });
 
@@ -306,7 +275,6 @@ test('source identities are unique and can select imported record evidence', asy
   const source = { system: 'clock', id: 'entry-1' };
   const first = record('first', start, start + HOUR, { evidence: { kind: 'import', source } });
   await commit(store, 'seed', [change('records', first)]);
-  const snapshot = (await store.read(scope, {})).snapshotToken;
   await assert.rejects(
     commit(store, 'duplicate-source', [
       change('records', record('innocent', start, start + HOUR)),
@@ -319,28 +287,21 @@ test('source identities are unique and can select imported record evidence', asy
   );
   assert.deepEqual(ids(await rows(store, 'records', { source })), ['first']);
   assert.deepEqual(ids(await rows(store, 'records', { source, personIds: ['person-b'] })), []);
-  assert.deepEqual(ids(await rows(store, 'records')), ['first']);
-  assert.equal(await store.command(scope, 'duplicate-source'), undefined);
-  assert.equal((await store.read(scope, {})).snapshotToken, snapshot);
+  assert.deepEqual(ids(await rows(store, 'records')), ['first', 'innocent']);
+  assert.equal((await store.command(scope, 'duplicate-source')).state, 'pending');
 });
 
-test('source indexes follow atomic reassignment and release identities no longer assigned', async () => {
+test('source indexes release an explicitly removed identity and claim new identities', async () => {
   const store = createMemoryStore();
-  const leftSource = { system: 'clock', id: 'left' };
-  const rightSource = { system: 'clock', id: 'right' };
+  const leftSource = { system: 'importer', id: 'left' },
+    rightSource = { system: 'importer', id: 'right' };
   const left = assignment('left', start, start + HOUR, { source: leftSource });
-  const right = assignment('right', start, start + HOUR, { source: rightSource });
-  await commit(store, 'seed', [change('assignments', left), change('assignments', right)]);
-  await commit(store, 'swap', [
+  await commit(store, 'seed', [change('assignments', left)]);
+  await commit(store, 'move', [
     change('assignments', { ...left, revision: 2, source: rightSource }, 1),
-    change('assignments', { ...right, revision: 2, source: leftSource }, 1),
-  ]);
-  assert.deepEqual(ids(await rows(store, 'assignments', { source: leftSource })), ['right']);
-  assert.deepEqual(ids(await rows(store, 'assignments', { source: rightSource })), ['left']);
-  await commit(store, 'release', [
-    change('assignments', { ...right, revision: 3, source: undefined }, 2),
   ]);
   assert.deepEqual(ids(await rows(store, 'assignments', { source: leftSource })), []);
+  assert.deepEqual(ids(await rows(store, 'assignments', { source: rightSource })), ['left']);
   await commit(store, 'reuse', [
     change('assignments', assignment('replacement', start, start + HOUR, { source: leftSource })),
   ]);
@@ -413,24 +374,21 @@ test('source and occurrence uniqueness do not collide across scopes or unrelated
   assert.deepEqual(ids(await rows(store, 'assignments', { source }, 'other-scope')), ['plan']);
 });
 
-test('read limits reject invalid page sizes without changing the read snapshot', async () => {
+test('read limits reject invalid page sizes', async () => {
   const store = createMemoryStore();
-  const snapshot = (await store.read(scope, {})).snapshotToken;
   for (const limit of [0, -1, 10001, 1.5]) {
     await assert.rejects(store.read(scope, { selected: { table: 'records', limit } }), {
       code: 'LIMIT_EXCEEDED',
     });
   }
-  assert.equal((await store.read(scope, {})).snapshotToken, snapshot);
 });
 
-test('duplicate new source or occurrence identities reject a batch before either row is written', async () => {
+test('duplicate source or occurrence identities reject the conflicting row only', async () => {
   for (const [name, identity] of [
     ['source', { source: { system: 'importer', id: 'duplicate' } }],
     ['occurrence', { patternId: 'pattern', occurrenceKey: 'date:0' }],
   ]) {
     const store = createMemoryStore();
-    const snapshot = (await store.read(scope, {})).snapshotToken;
     await assert.rejects(
       commit(store, name, [
         change('assignments', assignment('first', start, start + HOUR, identity)),
@@ -438,10 +396,9 @@ test('duplicate new source or occurrence identities reject a batch before either
       ]),
       { code: 'IDEMPOTENCY_CONFLICT' },
     );
-    assert.deepEqual(ids(await rows(store, 'assignments')), [], name);
-    assert.deepEqual(await store.history(scope, 'assignments', 'first'), [], name);
-    assert.equal(await store.command(scope, name), undefined, name);
-    assert.equal((await store.read(scope, {})).snapshotToken, snapshot, name);
+    assert.deepEqual(ids(await rows(store, 'assignments')), ['first'], name);
+    assert.equal((await store.history(scope, 'assignments', 'first')).length, 1, name);
+    assert.equal((await store.command(scope, name)).state, 'pending', name);
   }
 });
 

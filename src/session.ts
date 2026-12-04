@@ -1,4 +1,5 @@
 import { WorkforceError } from './errors.js';
+import { executeCommand, resumeCommand } from './commands.js';
 import { canonicalKey } from './canonical.js';
 import type { CommandContext, CreateInput, Data, Entity, Table, Tables } from './model.js';
 import type { StoreChange, StoreQuery, WorkforceStore } from './storage.js';
@@ -14,7 +15,6 @@ export interface WorkforceOptions {
   readonly defaultAssignmentState?: 'draft' | 'published';
 }
 export class Session {
-  snapshot?: string;
   readonly changes: StoreChange[] = [];
   private readonly identities = new Map<Table, Map<string, Entity | undefined>>();
   private identityTable(table: Table): Map<string, Entity | undefined> {
@@ -42,8 +42,7 @@ export class Session {
       remaining++;
     }
     while (remaining) {
-      const result = await this.options.store.read(this.options.scopeId, pending, this.snapshot);
-      this.snapshot = result.snapshotToken;
+      const result = await this.options.store.read(this.options.scopeId, pending);
       for (const [name, page] of Object.entries(result.pages)) {
         const query = pending[name]!;
         const output = rows[name]!;
@@ -168,11 +167,7 @@ export function createRunner(options: WorkforceOptions): Runner {
       assertText(actorId, 'actorId');
       const payloadKey = canonicalKey({ operation, input: { ...input, actorId }, reason });
       const prior = await options.store.command(options.scopeId, input.commandId);
-      if (prior) {
-        if (prior.payloadKey !== payloadKey)
-          throw new WorkforceError('IDEMPOTENCY_CONFLICT', 'Command key has different input.');
-        return prior.result as T;
-      }
+      if (prior) return (await resumeCommand(options.store, prior, payloadKey)) as T;
       const atMs = (options.clock ?? Date.now)();
       if (!Number.isSafeInteger(atMs))
         throw new WorkforceError('INVALID_RECORD', 'Clock must return integer epoch milliseconds.');
@@ -181,19 +176,12 @@ export function createRunner(options: WorkforceOptions): Runner {
       try {
         result = await apply(session);
       } catch (error) {
-        const committed = await options.store.command(options.scopeId, input.commandId);
-        if (!committed) throw error;
-        if (committed.payloadKey !== payloadKey)
-          throw new WorkforceError('IDEMPOTENCY_CONFLICT', 'Command key has different input.');
-        return committed.result as T;
+        const prepared = await options.store.command(options.scopeId, input.commandId);
+        if (!prepared) throw error;
+        return (await resumeCommand(options.store, prepared, payloadKey)) as T;
       }
-      if (session.snapshot === undefined) {
-        const read = await options.store.read(options.scopeId, {});
-        session.snapshot = read.snapshotToken;
-      }
-      const receipt = await options.store.commit({
+      return (await executeCommand(options.store, {
         scopeId: options.scopeId,
-        expectedSnapshot: session.snapshot,
         audit: {
           commandId: input.commandId,
           actorId,
@@ -203,8 +191,7 @@ export function createRunner(options: WorkforceOptions): Runner {
         payloadKey,
         changes: session.changes,
         result,
-      });
-      return receipt.result as T;
+      })) as T;
     },
   };
 }

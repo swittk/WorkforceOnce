@@ -7,3 +7,5 @@ Use immutable typed plain data, explicit domain validation, straight loops, boun
 Use synthetic fixtures and generic documentation. Never copy private consumer source or operational material. Keep development logs outside Git.
 
 Use runtime-neutral ES2022 and Intl APIs; verify Node 18 compatibility and browser execution. Node-only APIs belong in development tooling. Preserve master as stable source; proposals target premaster. Licensing is undecided and package publication is disabled.
+
+Keep the storage contract optimistic: ordinary indexed reads, record/key-local writes and resumable commands. Do not require scope generations, coherent database snapshots, or multi-record transactions.

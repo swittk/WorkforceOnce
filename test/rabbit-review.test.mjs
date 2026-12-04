@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  executeCommand,
   createMemoryStore,
   createWorkforce,
   calculateWork,
@@ -44,9 +45,8 @@ const calculate = (input, selected) =>
   });
 const conflict = (result) => result.issues.some((issue) => issue.code === 'weekly-policy-conflict');
 async function write(store, name, changes) {
-  return store.commit({
+  return executeCommand(store, {
     scopeId: 'example',
-    expectedSnapshot: (await store.read('example', {})).snapshotToken,
     audit: { ...command(name), atMs: MONDAY },
     payloadKey: name,
     changes,

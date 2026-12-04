@@ -87,7 +87,7 @@ export function reviewResource(runner: Runner) {
         input.acknowledgement?.reason,
       );
     },
-    /** Publish ready engagement reviews together; unresolved targets are reported, not silently approved. */
+    /** Publish ready engagement reviews independently; unresolved targets are reported, not silently approved. */
     approveMany(
       input: CommandContext & Interval & { readonly values: readonly EngagementReviewTarget[] },
     ) {

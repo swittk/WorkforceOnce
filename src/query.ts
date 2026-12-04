@@ -35,7 +35,6 @@ export interface WorkforceQuery extends WorkQuery {
   };
 }
 export interface WorkforceQueryResult {
-  readonly snapshotToken: string;
   readonly assignments?: readonly WorkAssignment[];
   readonly attendance?: readonly WorkRecord[];
   readonly exceptions?: readonly WorkException[];
@@ -92,9 +91,7 @@ export function queryResource(runner: Runner) {
       ...common,
       states: input.raw?.exceptionStates,
     } as const;
-    const output: { -readonly [K in keyof WorkforceQueryResult]: WorkforceQueryResult[K] } = {
-      snapshotToken: '',
-    };
+    const output: { -readonly [K in keyof WorkforceQueryResult]: WorkforceQueryResult[K] } = {};
     if (include.has('entries') || include.has('summaries') || include.has('issues')) {
       const { facts, plan, complete } = await loadWork(session, query);
       const calculation = calculatePreparedWork(facts, plan, complete, include.has('entries'));
@@ -118,9 +115,6 @@ export function queryResource(runner: Runner) {
       if (include.has('attendance')) output.attendance = rows.attendance as WorkRecord[];
       if (include.has('exceptions')) output.exceptions = rows.exceptions as WorkException[];
     }
-    output.snapshotToken =
-      session.snapshot ??
-      (await runner.options.store.read(runner.options.scopeId, {})).snapshotToken;
     return output;
   };
 }

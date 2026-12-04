@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { executeCommand } from '../dist/commands.js';
 import { createMemoryStore } from '../dist/memory-store.js';
 import { createRunner } from '../dist/session.js';
 import { eventResource, reconcileWorkEvents } from '../dist/events.js';
@@ -315,21 +316,17 @@ test('blocking attendance evidence prevents approval without publishing a partia
   assert.equal(await store.command('example', 'blocked-approval'), undefined);
 });
 
-test('approval cannot publish after a relevant fact arrives between calculation and commit', async () => {
+test('approval preserves the observed result and is stale when relevant evidence arrives during publication', async () => {
   const base = createMemoryStore();
   let armed = false;
   const store = {
-    read: (...args) => base.read(...args),
-    command: (...args) => base.command(...args),
-    history: (...args) => base.history(...args),
-    async commit(input) {
-      if (armed && input.changes.some((change) => change.table === 'reviews')) {
+    ...base,
+    async prepare(plan) {
+      if (armed && plan.changes.some((change) => change.table === 'reviews')) {
         armed = false;
-        const snapshot = await base.read('example', {});
         const arrival = record('late-arrival', start + DAY, start + DAY + HOUR);
-        await base.commit({
+        await executeCommand(base, {
           scopeId: 'example',
-          expectedSnapshot: snapshot.snapshotToken,
           audit: {
             commandId: 'concurrent-arrival',
             actorId: 'reviewer-b',
@@ -340,27 +337,25 @@ test('approval cannot publish after a relevant fact arrives between calculation 
           result: arrival,
         });
       }
-      return base.commit(input);
+      return base.prepare(plan);
     },
   };
   const { attendance, reviews } = await reviewSetup(store);
   await capture(attendance);
   armed = true;
-  await assert.rejects(
-    reviews.approve({ ...command('racing-approval'), id: 'review', query: reviewQuery() }),
-    { code: 'SNAPSHOT_CONFLICT' },
-  );
-  assert.deepEqual((await reviews.find()).items, []);
-  assert.deepEqual(await reviews.history('review'), []);
-  assert.equal(await store.command('example', 'racing-approval'), undefined);
+  const approved = await reviews.approve({
+    ...command('racing-approval'),
+    id: 'review',
+    query: reviewQuery(),
+  });
+  assert.equal((await reviews.status(approved.id)).stale, true);
+  assert.equal((await reviews.history('review')).length, 1);
   assert.equal((await attendance.get('late-arrival')).endMs, start + DAY + HOUR);
 });
 
 async function storeRecords(store, commandId, changes, scopeId = 'example') {
-  const snapshot = await store.read(scopeId, {});
-  return store.commit({
+  return executeCommand(store, {
     scopeId,
-    expectedSnapshot: snapshot.snapshotToken,
     audit: { commandId, actorId: 'reviewer-a', atMs: start },
     payloadKey: JSON.stringify(changes),
     changes: changes.map((change) => ({ table: 'records', ...change })),
@@ -423,7 +418,7 @@ test('record event ownership follows revisions and remains reserved after a void
     ]),
     { code: 'IDEMPOTENCY_CONFLICT' },
   );
-  assert.equal(await store.command('example', 'reuse-after-void'), undefined);
+  assert.equal((await store.command('example', 'reuse-after-void')).state, 'pending');
   assert.deepEqual(await store.history('example', 'records', 'replacement'), []);
   await storeRecords(
     store,
@@ -433,9 +428,8 @@ test('record event ownership follows revisions and remains reserved after a void
   );
 });
 
-test('event ownership conflicts reject a complete batch before either record is published', async () => {
+test('event ownership conflict rejects the conflicting row without duplicating raw evidence', async () => {
   const store = createMemoryStore();
-  const snapshot = (await store.read('example', {})).snapshotToken;
   await assert.rejects(
     storeRecords(store, 'duplicate-event-batch', [
       { expectedRevision: null, value: derived('first', ['shared']) },
@@ -444,10 +438,12 @@ test('event ownership conflicts reject a complete batch before either record is 
     { code: 'IDEMPOTENCY_CONFLICT' },
   );
   const after = await store.read('example', { records: { table: 'records' } });
-  assert.equal(after.snapshotToken, snapshot);
-  assert.deepEqual(after.pages.records.items, []);
-  assert.equal(await store.command('example', 'duplicate-event-batch'), undefined);
-  assert.deepEqual(await store.history('example', 'records', 'first'), []);
+  assert.deepEqual(
+    after.pages.records.items.map((row) => row.id),
+    ['first'],
+  );
+  assert.equal((await store.command('example', 'duplicate-event-batch')).state, 'pending');
+  assert.equal((await store.history('example', 'records', 'first')).length, 1);
 });
 
 test('later checkout completes the same event-derived record without replacing its identity', async () => {

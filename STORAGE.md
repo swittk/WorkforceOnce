@@ -1,64 +1,75 @@
 # Storage contract
 
-Implement the four WorkforceStore methods: read, command, commit and history.
-Their types are exported from the package root and the ./storage subpath.
+Implement the six WorkforceStore methods: read, command, prepare, write,
+complete and history. Types are exported from the package root and ./storage.
 
 ## Reads
 
-A read returns named paginated result sets from one coherent scope snapshot.
-All predicates are ANDed. Empty selector arrays match no rows. Interval overlap
-uses start < query.end and end > query.start; an open record has no finite end.
-Point events include the lower boundary and exclude the upper boundary.
+Read named, bounded current-row pages with ordinary indexed predicates. All
+predicates are ANDed; empty selector arrays match no rows. Interval overlap
+uses start < query.end and end > query.start; open attendance has no finite
+end. Point events include the lower boundary and exclude the upper boundary.
 
-Rows are ordered by ID using ordinary string ordering; afterId is exclusive.
-Keep the returned snapshot token for subsequent pages. A stale snapshot must
-fail with SNAPSHOT_CONFLICT instead of mixing versions. The facade retrieves
-all needed pages, with a 100,000-row limit per internal lookup.
+Rows are ordered by ID using ordinary string ordering. afterId is exclusive.
+The facade fetches necessary pages, with a 100,000-row limit per internal
+lookup. No organization-wide snapshot token or generation is required.
+Concurrent writes can affect later pages; a fresh calculation can detect
+changed relevant inputs. Do not promise a database snapshot.
 
-The token must guard changed input membership, including late insertions.
-A monotonically increasing per-scope generation is a valid implementation;
-it may conservatively conflict on unrelated writes.
+Index scope, identity, person/engagement, interval boundaries, roster date,
+activity, location, state, source, raw event, occurrence and history lookups.
+Use actual indexed selectors, not a scan through opaque values. The reference
+memory adapter is for tests and small embedded workloads.
 
-Configuration lookups use explicit IDs. Person/engagement and time predicates
-bound operational facts. Use native indexes for scope, identity, person,
-engagement, interval boundaries, roster date, activity, location, state, source, raw-event ownership,
-pattern occurrence and revision history.
-The reference adapter indexes identity/person/activity/location/state/source/pattern/event ownership and filters selected buckets for overlap. It does not claim database-scale indexing.
+## Optimistic commands
 
-## Commits
+The facade validates the input and prepares the concrete row changes before
+publication. A prepared command is persisted once, keyed by scope and command
+ID. The store returns the existing pending plan or completed result on an
+identical retry. Changed authored input under the same key is a conflict.
 
-In one transaction:
+Apply the saved changes in order. Each write checks the expected record
+revision, preserves retained raw event ownership, checks claimed source and
+occurrence identities and prevents overlapping arrangements for the same
+person/engagement. Use record/key-local exclusion or equivalent conditional
+writes. No database-wide or scope-wide lock is required.
 
-1. Check the command receipt. Matching command ID and exact payload key returns
-   the original result, even with stale supplied revisions. Changed input under
-   the same command ID fails with IDEMPOTENCY_CONFLICT.
-2. Validate the expected scope snapshot and every entity revision.
-3. Enforce source, raw-event ownership and pattern-occurrence uniqueness within scope/table.
-   Check the final batch state so an atomic exchange can succeed.
-4. Write current entities, historical revisions with audit information and the
-   exact result receipt atomically. Rejection writes none of these.
+New records start at revision 1. Updates increment by one. One command changes
+an entity at most once. Save current audit identity with the record, retain
+previous immutable revisions, and recognize an already applied write by its
+revision and command ID even if a later correction has replaced the row.
+For example, a store may archive the current revision before replacing it,
+then save the next value and audit together in one row. An interrupted archive
+does not change the current revision. History must not duplicate it.
 
-New entities have revision 1. Updates increment it by exactly one. One command
-changes an entity at most once. Historical values and audits are immutable.
+After all writes succeed, complete the command with its original result.
+There is no all-or-nothing batch guarantee. If a write or completion response
+fails, a prefix may already have been saved. WorkforceCommandError reports
+the confirmed write count and total; the interrupted row might also have
+been saved. Retry the same command and input to resume the persisted plan.
+Never rerun the business calculation against changed records as a retry.
+If an expected revision no longer matches, retain the already published rows,
+report the conflict, and let the caller decide a new corrective command.
+Unrelated work can continue while a command is pending.
 
-A transaction must enforce the revision, snapshot, receipt and uniqueness checks against concurrent writers. Ordinary read-committed checks alone are insufficient. Use a serialized scope transaction, serializable isolation with conflict retries, or equivalent locking/conditional writes and database uniqueness constraints. Preserve atomic exchanges by checking the final batch state. Sequential unconditional saves cannot safely implement a swap or an approved snapshot.
-If the backing service lacks suitable transactions, put the commit operation
-behind a server-side authority that provides them.
+Reviews retain their exact observed entries and input references. A concurrent
+fact change can make the result stale as soon as it is saved; freshness is
+computed against current relevant facts. Approval is not a scope lock.
 
 ## Host responsibilities
 
-- Authenticate and authorize the scope and operation.
-- Supply correctly typed immutable plain data and a trustworthy clock.
-- Use bounded selectors and native indexes.
-- Preserve history, receipts and source identities through retention/backup.
-- Retry a snapshot conflict with the same command ID and unchanged semantic
-  input; do not silently change an expected entity revision.
-- Decide retention, encryption, backup and external-data adoption policy.
+- Authorize scope and operation, supply a trustworthy clock and typed plain data.
+- Use durable command identities, bounded queries and indexed uniqueness checks.
+- Exclude competing writes to the same record or claimed key. Preserve raw
+  event ownership even after attendance is voided.
+- Preserve audit, history, command plans and receipts through retention/backup.
+- Retry with unchanged input and command ID; do not silently change revisions.
+- Test interrupted writes, response loss, concurrent unrelated and conflicting
+  mutations, history recovery and exact retry against the actual durable adapter.
 
-This draft has no database-specific adapter. Run the storage conformance suite
-against each durable adapter and add real concurrent-transaction tests for that
-database before adoption.
+The sources selector matches any selected source identity; activityIds,
+locationIds and states select scalar fields. eventIds selects records
+referencing any requested raw event. rosterDateRange is a half-open local-date
+range independent of physical overlap. These selectors combine with AND.
 
-The sources selector matches any selected source identity; activityIds, locationIds and states select matching scalar fields. All selectors combine with AND. Named result sets may be fetched together and paginated under one snapshot. The eventIds selector returns records referencing any selected event. The
-rosterDateRange selector is a half-open local-date range; it is independent of
-physical overlap. Event references remain reserved across record revisions, including voided records, so raw evidence cannot silently be reused. A revision cannot drop an existing raw-event reference.
+No specific database or storage engine is required.

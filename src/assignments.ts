@@ -299,7 +299,7 @@ export function assignmentResource(runner: Runner) {
         });
       });
     },
-    /** Exchanges owners atomically; recorded attendance remains attached to its original person. */
+    /** Exchanges owners through a resumable command; recorded attendance remains attached to its original person. */
     swap(
       input: CommandContext & {
         readonly first: { readonly id: string; readonly expectedRevision: number };

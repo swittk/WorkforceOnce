@@ -6,7 +6,7 @@ are external IDs; an engagement is an independent working relationship whose
 policies and thresholds apply.
 
 Mutations take commandId and an actorId unless the authenticated actor is bound to the facade. A command cannot override a different bound actor. Reusing a command
-ID with identical input returns the original result. Changed input conflicts.
+ID with identical input returns the original result, or resumes its saved plan if interrupted. Changed input conflicts.
 Corrections take expectedRevision and a nonempty reason. The pre-release
 contract has one current shape, without legacy aliases.
 
@@ -76,7 +76,7 @@ must still fit. Attendance is unchanged.
 Copy takes explicit new instants and creates a draft with a new identity,
 independent of recurrence/import provenance. Copy to a different person resolves
 that person's engagement rather than borrowing the original one. Swap exchanges
-two assignments' person/engagement owners atomically.
+two assignments' person/engagement owners through a resumable command. A failed second write does not roll back the first.
 
 ```ts
 const plan = await workforce.assignments.create({
@@ -100,8 +100,9 @@ await workforce.assignments.publishMany({
 
 createFromActivity returns the concrete physical assignments (one per segment);
 their shared dutyId identifies the logical occurrence. The optional root id
-defaults to a stable command-derived identity. Bulk create and publication are
-atomic and use batched identity/arrangement lookups.
+defaults to a stable command-derived identity. Bulk create and publication use
+batched identity/arrangement lookups and optimistic record writes. Retry an
+interrupted command using the same input and command ID.
 
 Patterns define an original anchor date, daily/weekly cadence, optional interval
 (default one), weekdays, local segments, exclusions and replacement overrides.
@@ -199,9 +200,10 @@ normal approval, but never other workforce operations.
 
 approveMany accepts a shared startMs/endMs and values of
 { id, personId, engagementId, expectedRevision?, acknowledgement? }. It uses one
-coherent fact set and returns approved and skipped targets. Unresolved targets
-do not prevent ready engagements from being approved. A stale entity revision
-or concurrent snapshot conflict must still be resolved, not bypassed.
+observed fact set and returns approved and skipped targets. Unresolved targets
+do not prevent ready engagements from being approved. A conflicting record
+revision must still be resolved, not bypassed. Relevant concurrent changes can
+make a saved review stale; unrelated work does not block approval.
 
 An explicit acknowledgement { inputKey, reason } permits a review of known
 quantities despite unresolved issues. Compute the key with calculationInputKey
@@ -220,14 +222,17 @@ rules determine money.
 
 Find accepts IDs, person IDs, engagement IDs, activity IDs, location IDs,
 states, an optional start/end overlap interval, source or batched sources,
-pattern ID, roster-date range, limit and cursor. It returns items, nextCursor and
-snapshotToken. Reuse the token across pages.
+pattern ID, roster-date range, limit and cursor. It returns items and nextCursor.
+Pages read current records, not a locked scope snapshot.
 
-WorkforceError has a stable code, including REVISION_CONFLICT, SNAPSHOT_CONFLICT,
+WorkforceError has a stable code, including REVISION_CONFLICT, WRITE_INTERRUPTED,
 IDEMPOTENCY_CONFLICT, INVALID_TRANSITION, INCOMPLETE_CONTEXT and REVIEW_BLOCKED.
 These differ from returned calculation issues such as missing attendance.
+WorkforceCommandError includes commandId, confirmedWrites, totalWrites and
+the original cause. An interrupted write can already be durable, so retry the
+original command rather than create a duplicate.
 
-A composed query uses one snapshot:
+A composed query shares its loaded facts across the requested views:
 
 ```ts
 const result = await workforce.query({
@@ -255,4 +260,4 @@ date uses its physical start. Do not add roster-day counts across overlapping
 sub-day reports or use them as proof of payroll entitlement.
 
 The host authorizes callers and supplies immutable typed plain data. See
-[STORAGE.md](STORAGE.md) for persistence and transaction requirements.
+[STORAGE.md](STORAGE.md) for optimistic persistence and recovery requirements.

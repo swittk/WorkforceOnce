@@ -511,7 +511,6 @@ test('combined query raw location selectors do not reset weekly overtime history
   assert.equal(combined.summaries[0].weeklyOvertimeMs, 4 * HOUR);
   assert.deepEqual(combined.summaries, await w.time.summarize(period(1)));
   assert.equal(combined.entries[0].timeClass, 'weekly-overtime');
-  assert.equal(typeof combined.snapshotToken, 'string');
   const indexed = await w.assignments.find({ locationIds: ['two'], states: ['published'] });
   assert.equal(indexed.items[0].id, 'tuesday');
   await w.assignments.cancel({

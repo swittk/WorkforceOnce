@@ -1,5 +1,6 @@
 export type * from './model.js';
 export type * from './storage.js';
+export { executeCommand } from './commands.js';
 export type { WorkforceOptions } from './session.js';
 export type { FindInput, ResourcePage, ConfigInput } from './resources.js';
 export type { AssignmentInput, ActivityAssignmentInput } from './assignments.js';
@@ -14,7 +15,7 @@ export type {
   SkippedReview,
 } from './reviews.js';
 export type { WorkforceQuery, WorkforceQueryResult, QueryInclude } from './query.js';
-export { WorkforceError } from './errors.js';
+export { WorkforceError, WorkforceCommandError } from './errors.js';
 export { createMemoryStore } from './memory-store.js';
 export { calculateWork, requiredContext, calculationInputKey } from './accounting.js';
 export { reconcileWorkEvents } from './events.js';

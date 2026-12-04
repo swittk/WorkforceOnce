@@ -10,7 +10,12 @@ import type {
 } from './model.js';
 import type { StoreQuery, HistoricalRevision } from './storage.js';
 import type { Runner, Session } from './session.js';
-import { assertInterval, assertText, assertDate } from './validation.js';
+import {
+  assertInterval,
+  assertText,
+  assertDate,
+  assertArrangementDoesNotOverlap,
+} from './validation.js';
 
 export interface FindInput {
   readonly ids?: readonly string[];
@@ -28,12 +33,10 @@ export interface FindInput {
   readonly rosterDateRange?: { readonly startDate: string; readonly endDate: string };
   readonly limit?: number;
   readonly cursor?: string;
-  readonly snapshotToken?: string;
 }
 export interface ResourcePage<T> {
   readonly items: readonly T[];
   readonly nextCursor?: string;
-  readonly snapshotToken: string;
 }
 export function readers<K extends Table>(runner: Runner, table: K) {
   return {
@@ -71,15 +74,10 @@ export function readers<K extends Table>(runner: Runner, table: K) {
         limit: input.limit,
         afterId: input.cursor,
       };
-      const result = await runner.options.store.read(
-        runner.options.scopeId,
-        { data: query },
-        input.snapshotToken,
-      );
+      const result = await runner.options.store.read(runner.options.scopeId, { data: query });
       return {
         items: result.pages.data!.items as readonly Tables[K][],
         nextCursor: result.pages.data!.nextCursor,
-        snapshotToken: result.snapshotToken,
       };
     },
     async history(id: string): Promise<readonly HistoricalRevision<Tables[K]>[]> {
@@ -109,20 +107,7 @@ export async function validateReferences<K extends Table>(
       others.set(existing.id, existing);
     for (const change of session.changes)
       if (change.table === 'arrangements') others.set(change.value.id, change.value);
-    for (const other of others.values()) {
-      if (
-        other.id !== row.id &&
-        other.personId === row.personId &&
-        other.engagementId === row.engagementId &&
-        (other.effectiveTo === undefined || row.effectiveFrom < other.effectiveTo) &&
-        (row.effectiveTo === undefined || other.effectiveFrom < row.effectiveTo)
-      ) {
-        throw new WorkforceError(
-          'INVALID_RECORD',
-          'Working arrangements for one engagement cannot overlap.',
-        );
-      }
-    }
+    assertArrangementDoesNotOverlap(row, others.values());
   }
 }
 export function commandData<T extends CommandContext>(input: T): Omit<T, keyof CommandContext> {

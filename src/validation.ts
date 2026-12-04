@@ -1,5 +1,12 @@
 import { WorkforceError } from './errors.js';
-import type { BreakInterval, Interval, Table, Tables } from './model.js';
+import type {
+  BreakInterval,
+  CreateInput,
+  Interval,
+  Table,
+  Tables,
+  WorkArrangement,
+} from './model.js';
 import { assertLocalDate } from './time.js';
 import { validateLocalSegment, validatePattern } from './planning.js';
 
@@ -189,5 +196,25 @@ export function validateEntity<K extends Table>(table: K, entity: Tables[K]): vo
         );
       break;
     }
+  }
+}
+
+/** Used by facade validation and storage while excluding concurrent writes for this engagement. */
+export function assertArrangementDoesNotOverlap(
+  row: CreateInput<WorkArrangement>,
+  others: Iterable<WorkArrangement>,
+): void {
+  for (const other of others) {
+    if (
+      other.id !== row.id &&
+      other.personId === row.personId &&
+      other.engagementId === row.engagementId &&
+      (other.effectiveTo === undefined || row.effectiveFrom < other.effectiveTo) &&
+      (row.effectiveTo === undefined || other.effectiveFrom < row.effectiveTo)
+    )
+      throw new WorkforceError(
+        'INVALID_RECORD',
+        'Working arrangements for one engagement cannot overlap.',
+      );
   }
 }

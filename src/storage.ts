@@ -24,7 +24,6 @@ export interface StorePage {
   readonly nextCursor?: string;
 }
 export interface StoreRead {
-  readonly snapshotToken: string;
   readonly pages: Readonly<Record<string, StorePage>>;
 }
 export type StoreChange = {
@@ -34,41 +33,41 @@ export type StoreChange = {
     readonly value: Tables[K];
   };
 }[Table];
-export interface CommandReceipt {
-  readonly payloadKey: string;
-  readonly result: unknown;
-  readonly snapshotToken: string;
-}
-export interface StoreCommit {
+/** The exact proposed writes and return value, saved once before applying them. */
+export interface CommandPlan {
   readonly scopeId: string;
-  readonly expectedSnapshot: string;
   readonly audit: Audit;
   readonly payloadKey: string;
   readonly changes: readonly StoreChange[];
   readonly result: unknown;
 }
+export type CommandReceipt =
+  | { readonly state: 'pending'; readonly plan: CommandPlan }
+  | { readonly state: 'complete'; readonly payloadKey: string; readonly result: unknown };
 export interface HistoricalRevision<T extends Entity = Entity> {
   readonly value: T;
   readonly audit: Audit;
 }
 
 /**
- * Methods read/publish atomically within a scope. Stale snapshot reads fail.
- * commit checks revisions and source/occurrence uniqueness, then publishes
- * changes, historical revisions and the exact idempotency result atomically.
- * Matching receipt wins before revision checks. Rejected batches do not write.
- * Raw event ownership survives all record revisions; existing references cannot
- * be dropped. All checks must be atomic against concurrent writers.
- * Durable providers index scope/table/id, person/engagement plus overlap,
- * source identity, pattern occurrence, and historical revision.
+ * Ordinary indexed current-row reads; no scope snapshot or multi-row transaction.
+ * prepare must insert-or-return the existing command by scope and command identity.
+ * write is record-local compare-and-swap, including uniqueness, nonoverlapping arrangements for the same engagement, and retained raw
+ * event ownership. It must recognize an already applied revision by audit command
+ * identity, even after a later revision, and recover its historical evidence.
+ * An interrupted write may have taken effect. Retry the same command, never
+ * blindly repeat a new mutation. A batch can publish a prefix before failure.
+ * complete replaces the pending plan with its exact result after all writes.
+ * Durable providers use record/key-local exclusion or equivalent single-row
+ * conditional writes, and indexed history. No organization-wide writer lock.
  */
 export interface WorkforceStore {
-  read(
-    scopeId: string,
-    queries: Readonly<Record<string, StoreQuery>>,
-    snapshotToken?: string,
-  ): Promise<StoreRead>;
+  read(scopeId: string, queries: Readonly<Record<string, StoreQuery>>): Promise<StoreRead>;
   command(scopeId: string, commandId: string): Promise<CommandReceipt | undefined>;
-  commit(input: StoreCommit): Promise<CommandReceipt>;
+  prepare(plan: CommandPlan): Promise<CommandReceipt>;
+  write(scopeId: string, audit: Audit, change: StoreChange): Promise<void>;
+  complete(scopeId: string, commandId: string, payloadKey: string): Promise<void>;
   history(scopeId: string, table: Table, id: string): Promise<readonly HistoricalRevision[]>;
 }
+
+export { assertArrangementDoesNotOverlap } from './validation.js';
