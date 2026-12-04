@@ -90,6 +90,30 @@ createMemoryStore() selects the optimistic reference adapter.
 createMemoryStore({ guarantee: 'atomic' }) selects the atomic reference
 adapter; its synchronous rollback journal is limited to the changed rows.
 
+## Reusable adapter conformance
+
+Use the separate, development-only package subpath in an isolated fresh store:
+
+```ts
+import { runWorkforceStoreConformance } from '@workforceonce/core/conformance';
+
+const result = await runWorkforceStoreConformance({
+  createStore: () => createTestStore(),
+  disposeStore: (store) => closeTestStore(store),
+});
+```
+
+The runner writes synthetic records to dedicated conformance scopes. Never
+point it at a live database. It discovers the store's guarantee, runs the
+same canonical selector, pagination, revision, receipt, concurrent ownership,
+failure and full facade round-trip tests, and returns named passed cases. It
+throws a named case failure and runs optional cleanup in either outcome.
+
+The suite validates observable adapter behavior. It does not prove native
+index plans, real process failure durability, or multi-process distributed
+coordination. Durable consumers must supplement it with those host-specific
+checks. The runtime entry point does not import this module.
+
 ## Host responsibilities
 
 - Authorize scope and operation, supply a trustworthy clock and typed plain data.

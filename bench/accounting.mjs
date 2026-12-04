@@ -130,6 +130,15 @@ function verify(result, people, days) {
     );
   }
   assert.equal(totals.workedMs, people * days * 9 * HOUR);
+  assert.equal(result.personSummaries.length, people);
+  for (const person of result.personSummaries) {
+    assert.equal(person.engagementIds.length, 1);
+    assert.equal(person.workedMs, expectedPerson.workedMs);
+    assert.equal(person.plannedMs, expectedPerson.plannedMs);
+    assert.equal(person.overlappingWorkedMs, 0);
+    assert.equal(person.overlappingPlannedMs, 0);
+    assert.equal(person.standbyMs, 0);
+  }
   return {
     totals,
     conservation: {
@@ -167,6 +176,7 @@ for (const { people, days } of cases) {
     outputCounts: {
       entries: result.entries.length,
       summaries: result.summaries.length,
+      personSummaries: result.personSummaries.length,
       issues: result.issues.length,
     },
     samplesMs: samplesMs.map((value) => Number(value.toFixed(3))),

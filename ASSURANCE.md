@@ -13,6 +13,8 @@ Run npm run check to type-check, build and execute the test corpus. It includes:
   daylight-saving gaps/folds and non-hour transitions.
 - Scoped storage selectors, pagination, record revision conflicts, interrupted
   writes and exact resumption, atomic rollback, idempotency receipts, provenance uniqueness and immutable history.
+- Person-level physical unions, cross-engagement overlap advisories, independent
+  accounting policies, and summary/detail parity.
 - Complete facade workflows, approval staleness after corrections and late
   insertions, preserved historical reviews and relevant changes during review publication.
 - Event reconciliation, adjacent sessions and deliberate ownership of discarded
@@ -21,8 +23,11 @@ Run npm run check to type-check, build and execute the test corpus. It includes:
   activity definitions, logical duty counts, bulk command read bounds, partial
   corrections, granular review, acknowledgement freshness and summary parity.
 
-The tests use synthetic data. They verify the reference adapter and library
-contract; they are not a conformance result for an unimplemented database adapter.
+The tests use synthetic data. The separately imported
+runWorkforceStoreConformance suite (see STORAGE.md) exercises both memory
+guarantees and can be run unchanged by a durable adapter consumer. Its tests
+cover observable behavior, not database-specific query plans or distributed
+failure guarantees.
 The CI matrix targets Node.js 18, 20, 22 and 24. The examples exercise the built ESM
 entry point. The library has no runtime package dependencies or Temporal global.
 The core compiles against ES2022 alone, with no Node or DOM ambient types.

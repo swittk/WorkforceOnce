@@ -88,6 +88,9 @@ export function timeResource(runner: Runner) {
     async summarize(query: WorkQuery) {
       return (await calculateFromStore(runner.session(), query, false)).summaries;
     },
+    async summarizePeople(query: WorkQuery) {
+      return (await calculateFromStore(runner.session(), query, false)).personSummaries;
+    },
     async entries(query: WorkQuery) {
       return (await calculateFromStore(runner.session(), query)).entries;
     },

@@ -1,5 +1,6 @@
 import type {
   InputReference,
+  PersonWorkSummary,
   Interval,
   WorkAssignment,
   WorkEntry,
@@ -22,6 +23,7 @@ export type QueryInclude =
   | 'exceptions'
   | 'entries'
   | 'summaries'
+  | 'personSummaries'
   | 'issues';
 export interface WorkforceQuery extends WorkQuery {
   readonly include?: readonly QueryInclude[];
@@ -40,6 +42,7 @@ export interface WorkforceQueryResult {
   readonly exceptions?: readonly WorkException[];
   readonly entries?: readonly WorkEntry[];
   readonly summaries?: readonly WorkSummary[];
+  readonly personSummaries?: readonly PersonWorkSummary[];
   readonly issues?: readonly WorkIssue[];
   readonly context?: Interval;
   readonly inputs?: readonly InputReference[];
@@ -65,7 +68,14 @@ export function queryResource(runner: Runner) {
     assertInterval(query);
     for (const id of query.personIds) assertText(id, 'personId');
     const include = new Set<QueryInclude>(
-      input.include ?? ['assignments', 'attendance', 'exceptions', 'summaries', 'issues'],
+      input.include ?? [
+        'assignments',
+        'attendance',
+        'exceptions',
+        'summaries',
+        'personSummaries',
+        'issues',
+      ],
     );
     const session = runner.session();
     const common = {
@@ -92,7 +102,12 @@ export function queryResource(runner: Runner) {
       states: input.raw?.exceptionStates,
     } as const;
     const output: { -readonly [K in keyof WorkforceQueryResult]: WorkforceQueryResult[K] } = {};
-    if (include.has('entries') || include.has('summaries') || include.has('issues')) {
+    if (
+      include.has('entries') ||
+      include.has('summaries') ||
+      include.has('personSummaries') ||
+      include.has('issues')
+    ) {
       const { facts, plan, complete } = await loadWork(session, query);
       const calculation = calculatePreparedWork(facts, plan, complete, include.has('entries'));
       if (include.has('assignments'))
@@ -102,6 +117,7 @@ export function queryResource(runner: Runner) {
         output.exceptions = selectRows(facts.exceptions, exceptionQuery);
       if (include.has('entries')) output.entries = calculation.entries;
       if (include.has('summaries')) output.summaries = calculation.summaries;
+      if (include.has('personSummaries')) output.personSummaries = calculation.personSummaries;
       if (include.has('issues')) output.issues = calculation.issues;
       output.context = calculation.context;
       output.inputs = calculation.inputs;

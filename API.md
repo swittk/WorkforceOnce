@@ -26,7 +26,7 @@ indexed reads.
 | events                                        | record, recordMany, get, find, history                                                                           |
 | attendance                                    | record, recordMany, import, confirm, confirmMany, correct, void, reconcileEvents, get, find, history             |
 | exceptions                                    | record, approve, reject, cancel, get, find, history                                                              |
-| time                                          | calculate, summarize, entries                                                                                    |
+| time                                          | calculate, summarize, summarizePeople, entries                                                                   |
 | reviews                                       | approve, approveMany, reopen, status, get, find, history                                                         |
 
 Definitions and policies use explicit full values on revision. Creation defaults
@@ -225,6 +225,34 @@ and classification references to effective rates, and preserve the review ID
 and revision in its result. WorkforceOnce calculates quantities; compensation
 rules determine money.
 
+## Person-level physical quantities
+
+time.calculate returns both summaries (one per person/engagement) and
+personSummaries (one per selected person with accounting facts). Use
+time.summarizePeople(query) to retrieve the latter without constructing
+detailed entries.
+
+```ts
+const people = await workforce.time.summarizePeople({
+  personIds,
+  startMs,
+  endMs,
+});
+```
+
+PersonWorkSummary includes engagementIds, plannedMs, workedMs, standbyMs,
+overlappingPlannedMs and overlappingWorkedMs. The first three are elapsed
+physical unions, not sums of contractual quantities. Overlap durations count
+time shared by at least two selected engagements once. Standby is measured
+separately and may overlap active work. Use engagement summaries for policy,
+overtime, credited and leave quantities. Do not sum engagement workedMs as
+person-level elapsed work.
+
+A query with engagementIds only considers those engagements. Cross-engagement
+plan/work warnings are advisory, report source IDs and intervals, and do not
+prevent approval. Combined reviews retain person summaries; engagement-specific
+bulk reviews retain only their selected engagement's person quantities.
+
 ## Queries and errors
 
 Find accepts IDs, person IDs, engagement IDs, activity IDs, location IDs,
@@ -246,7 +274,7 @@ const result = await workforce.query({
   personIds,
   startMs,
   endMs,
-  include: ['assignments', 'attendance', 'summaries', 'issues'],
+  include: ['assignments', 'attendance', 'summaries', 'personSummaries', 'issues'],
   raw: { locationIds: [locationId], assignmentStates: ['published'] },
 });
 ```
@@ -254,8 +282,8 @@ const result = await workforce.query({
 Raw selectors narrow displayed facts only; classification always uses complete
 selected engagements. Never reset weekly thresholds by prefiltering locations.
 Accounting entries retain activity/location attribution; dimensional work totals
-can overlap. Include entries when detailed attribution is needed. summarize
-and composed queries without entries aggregate through the same quantity
+can overlap. Include entries when detailed attribution is needed. summarize,
+summarizePeople and composed queries without entries aggregate through the same quantity
 calculation without constructing detailed entry objects.
 
 assignmentCount counts physical planned segments. plannedDutyCount and

@@ -6,7 +6,20 @@ Inputs are immutable plain typed data. Scope identifiers isolate independent org
 
 Physical intervals use integer epoch milliseconds, half-open [startMs,endMs). Local date ranges are also half-open. Roster date remains separate from physical date. Recurrence uses its original anchor; untilDate is exclusive. Weekly cadence uses consecutive seven-day blocks from anchorDate, filtered by weekdays. Authored local times reject gaps/folds unless earlier/later disambiguation is requested.
 
-Worked time is the union of active intervals after subtracting all breaks per record. Paid breaks remain breaks; an include policy credits them separately. Thresholds use physical worked time only. Simultaneous active work takes precedence over a break on another record. Standby is measured independently and is never added to activation as physical work. Activity/location/code totals can overlap and must not be summed as person totals.
+Worked time is the union of active intervals after subtracting all breaks per record. Paid breaks remain breaks; an include policy credits them separately. Thresholds use physical worked time only. Simultaneous active work takes precedence over a break on another record. Standby is measured independently and is never added to activation as physical work. Activity/location/code totals can overlap and must not be summed as person totals. These physical and contractual classifications
+are first calculated per person and engagement.
+
+Person summaries separately union published active assignments, closed current
+active attendance (both after their breaks), and observed standby across the
+person's selected engagements. Standby remains independent of active work.
+The overlappingPlannedMs and overlappingWorkedMs quantities count elapsed time
+covered by two or more distinct engagements once, including when three or more
+overlap. Planned and actual cross-engagement overlaps are nonblocking advisories
+with person, interval and source IDs. No overtime, contractual credit or leave
+is aggregated at person level. Selecting specific engagements limits both the
+person summaries and overlap checks to that selection. An engagement-specific
+review depends only on its selected facts; another engagement's change does not
+invalidate it.
 
 ## Accounting
 

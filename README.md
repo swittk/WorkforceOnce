@@ -90,6 +90,16 @@ mutation has an actor and command identity. Corrections require a reason
 and expected revision. Approved reviews preserve output and input references.
 Later corrections or inserted facts can make them stale; reopening is explicit.
 
+Engagement summaries retain independent policies and credited quantities.
+Person summaries union planned, worked and standby intervals across selected
+engagements and warn about overlapping active work. Use
+time.summarizePeople(query) for physical elapsed quantities, not a sum of
+contract-specific hours.
+
+Adapter authors can import the development-only
+runWorkforceStoreConformance suite from the ./conformance subpath. See
+[STORAGE.md](STORAGE.md) for the isolated-store fixture contract.
+
 ## Documentation
 
 - [API.md](API.md): commands, queries and integration.

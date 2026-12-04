@@ -221,6 +221,21 @@ export interface WorkSummary {
   readonly byActivity: Readonly<Record<string, number>>;
   readonly byLocation: Readonly<Record<string, number>>;
 }
+/** Physical quantities across the person's selected engagements, never contractual credit. */
+export interface PersonWorkSummary {
+  readonly personId: string;
+  readonly engagementIds: readonly string[];
+  /** Union of published active work, excluding planned breaks. */
+  readonly plannedMs: number;
+  /** Union of closed, current active work, excluding actual breaks. */
+  readonly workedMs: number;
+  /** Union of observed standby, measured independently of active work. */
+  readonly standbyMs: number;
+  /** Time with active plans in at least two distinct selected engagements. */
+  readonly overlappingPlannedMs: number;
+  /** Time with actual active work in at least two distinct selected engagements. */
+  readonly overlappingWorkedMs: number;
+}
 export interface WorkQuery extends Interval {
   readonly personIds: readonly string[];
   readonly engagementIds?: readonly string[];
@@ -240,7 +255,9 @@ export interface WorkCalculation {
   readonly query: WorkQuery;
   readonly context: Interval;
   readonly entries: readonly WorkEntry[];
+  /** Contract-specific quantities; do not sum across engagements as elapsed person time. */
   readonly summaries: readonly WorkSummary[];
+  readonly personSummaries: readonly PersonWorkSummary[];
   readonly issues: readonly WorkIssue[];
   readonly inputs: readonly InputReference[];
 }

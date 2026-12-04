@@ -1,6 +1,7 @@
 import type {
   Interval,
   WorkCalculation,
+  PersonWorkSummary,
   WorkEntry,
   WorkException,
   WorkFacts,
@@ -25,6 +26,7 @@ import { prepareGroup } from './accounting-segments.js';
 import type { PreparedGroup } from './accounting-segments.js';
 import { intersectSortedIntervals, overlap, sweepTime } from './accounting-sweep.js';
 import type { TimeSpan } from './accounting-sweep.js';
+import { personSummaryFromEngagement, summarizePerson } from './person-accounting.js';
 import {
   addEntry,
   addSliceSummary,
@@ -124,12 +126,22 @@ function calculateGroup(
   context: Interval,
   calendars: CalendarIndex,
   includeEntries = true,
+  physicalSpans?: TimeSpan[],
 ): {
   readonly entries: WorkEntry[];
   readonly summary: WorkSummary;
   readonly issues: readonly WorkIssue[];
 } {
   const prepared = prepareGroup(group, context);
+  if (physicalSpans) {
+    for (const span of prepared.spans) {
+      if (
+        (span.kind === 'expected' || span.kind === 'work' || span.kind === 'standby') &&
+        overlaps(span, query)
+      )
+        physicalSpans.push(span);
+    }
+  }
   const calendar = buildCalendar(group, context, calendars);
   const entries: WorkEntry[] = [];
   const summary = emptySummary(group);
@@ -455,12 +467,36 @@ export function calculatePreparedWork(
   const calendars = new CalendarIndex(facts);
   const entries: WorkEntry[] = [];
   const summaries: WorkSummary[] = [];
+  const personSummaries: PersonWorkSummary[] = [];
   const issues: WorkIssue[] = [];
-  for (const group of selected.groups) {
-    const result = calculateGroup(group, query, group.context, calendars, includeEntries);
-    for (const entry of result.entries) entries.push(entry);
-    summaries.push(result.summary);
-    for (const problem of result.issues) issues.push(problem);
+  // collectGroups orders by person then engagement. Only multi-engagement
+  // people need physical spans retained for a second, person-level sweep.
+  const groups = selected.groups;
+  for (let first = 0; first < groups.length; ) {
+    const personId = groups[first]!.personId;
+    let end = first + 1;
+    while (end < groups.length && groups[end]!.personId === personId) end++;
+    const physicalSpans: TimeSpan[] | undefined = end - first > 1 ? [] : undefined;
+    const engagementIds: string[] | undefined = physicalSpans ? [] : undefined;
+    for (let i = first; i < end; i++) {
+      const group = groups[i]!;
+      const result = calculateGroup(
+        group,
+        query,
+        group.context,
+        calendars,
+        includeEntries,
+        physicalSpans,
+      );
+      for (const entry of result.entries) entries.push(entry);
+      summaries.push(result.summary);
+      for (const problem of result.issues) issues.push(problem);
+      if (engagementIds) engagementIds.push(group.engagementId);
+      else personSummaries.push(personSummaryFromEngagement(result.summary));
+    }
+    if (physicalSpans)
+      personSummaries.push(summarizePerson(personId, engagementIds!, physicalSpans, query, issues));
+    first = end;
   }
   sortEntries(entries);
   return {
@@ -468,6 +504,7 @@ export function calculatePreparedWork(
     context: needed,
     entries,
     summaries,
+    personSummaries,
     issues: normalizeIssues(issues),
     inputs: selected.inputs,
   };
@@ -513,6 +550,7 @@ export function* calculatePreparedEngagements(
       context: { startMs, endMs },
       entries,
       summaries: [result.summary],
+      personSummaries: [personSummaryFromEngagement(result.summary)],
       issues: normalizeIssues(result.issues),
       inputs: group.inputs,
     };
