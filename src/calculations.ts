@@ -49,14 +49,18 @@ export async function loadWork(session: Session, query: WorkQuery) {
   const assignments = merge(physicalAssignments, rosterAssignments);
   const contextEventIds: string[] = [];
   for (const event of eventsInContext) contextEventIds.push(event.id);
-  const eventOwners = await session.find('records', {
-    eventIds: contextEventIds,
-    ...selector,
-  });
+  const eventOwners = contextEventIds.length
+    ? await session.find('records', {
+        eventIds: contextEventIds,
+        ...selector,
+      })
+    : [];
   const records = merge(physicalRecords, rosterRecords, eventOwners);
   const eventIds = new Set<string>();
   for (const record of records) for (const id of record.evidence.eventIds ?? []) eventIds.add(id);
-  const linkedEvents = await session.find('events', { ...selector, ids: [...eventIds] });
+  const linkedEvents = eventIds.size
+    ? await session.find('events', { ...selector, ids: [...eventIds] })
+    : [];
   const events = merge(eventsInContext, linkedEvents);
   // Templates/catalogue definitions do not alter already recorded physical facts.
   const facts: WorkFacts = {
@@ -76,9 +80,10 @@ export async function calculateFromStore(
   session: Session,
   query: WorkQuery,
   entries = true,
+  quantitiesOnly = false,
 ): Promise<WorkCalculation> {
   const { facts, plan, complete } = await loadWork(session, query);
-  return calculatePreparedWork(facts, plan, complete, entries);
+  return calculatePreparedWork(facts, plan, complete, entries, quantitiesOnly);
 }
 export function timeResource(runner: Runner) {
   return {
@@ -86,10 +91,10 @@ export function timeResource(runner: Runner) {
       return calculateFromStore(runner.session(), query);
     },
     async summarize(query: WorkQuery) {
-      return (await calculateFromStore(runner.session(), query, false)).summaries;
+      return (await calculateFromStore(runner.session(), query, false, true)).summaries;
     },
     async summarizePeople(query: WorkQuery) {
-      return (await calculateFromStore(runner.session(), query, false)).personSummaries;
+      return (await calculateFromStore(runner.session(), query, false, true)).personSummaries;
     },
     async entries(query: WorkQuery) {
       return (await calculateFromStore(runner.session(), query)).entries;

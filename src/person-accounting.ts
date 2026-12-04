@@ -1,5 +1,5 @@
 import type { PersonWorkSummary, WorkSummary, WorkIssue, Interval } from './model.js';
-import { overlap, sweepTime, type TimeSpan } from './accounting-sweep.js';
+import { overlap, sweepActiveTime, type TimeSpan } from './accounting-sweep.js';
 import { sourceIds } from './accounting-output.js';
 
 /** Common single-engagement path: the existing quantities already are physical unions. */
@@ -15,10 +15,10 @@ export function personSummaryFromEngagement(summary: WorkSummary): PersonWorkSum
   };
 }
 
-function spansMultipleEngagements(spans: readonly TimeSpan[]): boolean {
-  if (spans.length < 2) return false;
-  const first = spans[0]!.source.engagementId;
-  for (let i = 1; i < spans.length; i++) if (spans[i]!.source.engagementId !== first) return true;
+function spansMultipleEngagements(spans: ReadonlySet<TimeSpan>): boolean {
+  if (spans.size < 2) return false;
+  const first = spans.values().next().value!.source.engagementId;
+  for (const span of spans) if (span.source.engagementId !== first) return true;
   return false;
 }
 
@@ -30,23 +30,23 @@ export function summarizePerson(
   engagementIds: readonly string[],
   spans: readonly TimeSpan[],
   query: Interval,
-  issues: WorkIssue[],
+  issues: WorkIssue[] | undefined,
 ): PersonWorkSummary {
   let plannedMs = 0,
     workedMs = 0,
     standbyMs = 0;
   let overlappingPlannedMs = 0,
     overlappingWorkedMs = 0;
-  for (const slice of sweepTime(spans, [])) {
+  for (const slice of sweepActiveTime(spans, [])) {
     const interval = overlap(slice, query);
     if (!interval) continue;
     const duration = interval.endMs - interval.startMs;
-    if (slice.expected.length) plannedMs += duration;
-    if (slice.work.length) workedMs += duration;
-    if (slice.standby.length) standbyMs += duration;
+    if (slice.expected.size) plannedMs += duration;
+    if (slice.work.size) workedMs += duration;
+    if (slice.standby.size) standbyMs += duration;
     if (spansMultipleEngagements(slice.expected)) {
       overlappingPlannedMs += duration;
-      issues.push({
+      issues?.push({
         code: 'cross-engagement-plan-overlap',
         severity: 'warning',
         message: 'Published active work overlaps across engagements for this person.',
@@ -57,7 +57,7 @@ export function summarizePerson(
     }
     if (spansMultipleEngagements(slice.work)) {
       overlappingWorkedMs += duration;
-      issues.push({
+      issues?.push({
         code: 'cross-engagement-work-overlap',
         severity: 'warning',
         message:

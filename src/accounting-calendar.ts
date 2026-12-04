@@ -15,7 +15,7 @@ import { overlap } from './accounting-sweep.js';
 import type { AccountingDates } from './accounting-dates.js';
 
 export interface CalendarSegment extends Interval {
-  readonly arrangement?: WorkArrangement;
+  readonly arrangementIndex?: number;
   readonly policy?: WorkTimePolicy;
   readonly localDate: LocalDate;
   readonly dayKind: DayKind | null;
@@ -24,8 +24,13 @@ export interface CalendarSegment extends Interval {
   readonly dayKey: string;
   readonly weekKey?: string;
 }
+export interface PreparedCalendar {
+  readonly segments: readonly CalendarSegment[];
+  readonly cuts: readonly number[];
+}
 interface DayFragment extends Interval {
   readonly arrangement: WorkArrangement;
+  readonly arrangementIndex: number;
   readonly policy?: WorkTimePolicy;
   readonly calendar?: WorkCalendar;
   readonly localDate: LocalDate;
@@ -41,7 +46,7 @@ interface CalendarEvent {
 export class CalendarIndex {
   readonly policies: Map<string, WorkTimePolicy>;
   readonly calendars: Map<string, WorkCalendar>;
-  private readonly templates = new Map<string, readonly CalendarSegment[]>();
+  private readonly templates = new Map<string, PreparedCalendar>();
   private readonly cuts = new Map<string, readonly number[]>();
   private readonly checkedPolicies = new Set<string>();
   private readonly checkedCalendars = new Set<string>();
@@ -61,10 +66,10 @@ export class CalendarIndex {
   }
 
   /** A template has identical physical boundaries and policy metadata, but
-   * the actual arrangement identity must still belong to this engagement. */
-  build(group: FactGroup, context: Interval): readonly CalendarSegment[] {
+   * arrangement indices resolve against the current engagement, not a cached owner. */
+  build(group: FactGroup, context: Interval): PreparedCalendar {
     const fallbackZone = commonWorkZone(group);
-    if (group.arrangements.length > 1) return buildSegments(group, context, this, fallbackZone);
+    if (group.arrangements.length > 1) return buildCalendar(group, context, this, fallbackZone);
     const arrangement = group.arrangements[0];
     const relevant = arrangement && overlap(arrangementRange(arrangement, this.dates), context);
     const key = JSON.stringify([
@@ -78,16 +83,10 @@ export class CalendarIndex {
       relevant?.endMs,
     ]);
     const cached = this.templates.get(key);
-    if (cached) {
-      if (!arrangement) return cached;
-      const segments: CalendarSegment[] = [];
-      for (const segment of cached)
-        segments.push(segment.arrangement ? { ...segment, arrangement } : segment);
-      return segments;
-    }
-    const segments = buildSegments(group, context, this, fallbackZone);
-    this.templates.set(key, segments);
-    return segments;
+    if (cached) return cached;
+    const calendar = buildCalendar(group, context, this, fallbackZone);
+    this.templates.set(key, calendar);
+    return calendar;
   }
 
   check(policy: WorkTimePolicy | undefined, calendar: WorkCalendar | undefined): void {
@@ -186,12 +185,12 @@ function commonWorkZone(group: FactGroup): string {
   return zone ?? 'UTC';
 }
 
-function buildSegments(
+function buildCalendar(
   group: FactGroup,
   context: Interval,
   index: CalendarIndex,
   fallbackZone: string,
-): readonly CalendarSegment[] {
+): PreparedCalendar {
   const events: CalendarEvent[] = [
     { time: context.startMs, add: false },
     { time: context.endMs, add: false },
@@ -206,7 +205,8 @@ function buildSegments(
     if (day.endMs > context.startMs && day.endMs < context.endMs)
       events.push({ time: day.endMs, add: false });
   }
-  for (const arrangement of group.arrangements) {
+  for (let arrangementIndex = 0; arrangementIndex < group.arrangements.length; arrangementIndex++) {
+    const arrangement = group.arrangements[arrangementIndex]!;
     const relevant = overlap(arrangementRange(arrangement, index.dates), context);
     if (!relevant) continue;
     const policy =
@@ -228,6 +228,7 @@ function buildSegments(
       const fragment: DayFragment = {
         ...physical,
         arrangement,
+        arrangementIndex,
         policy,
         calendar,
         localDate: date,
@@ -298,7 +299,7 @@ function buildSegments(
     const segment: CalendarSegment = {
       startMs,
       endMs,
-      arrangement,
+      arrangementIndex: chosen?.arrangementIndex,
       policy,
       localDate,
       dayKind,
@@ -316,5 +317,8 @@ function buildSegments(
     };
     segments.push(segment);
   }
-  return segments;
+  // Segments are contiguous and ordered; each boundary is needed only once.
+  const cuts: number[] = [context.startMs];
+  for (const segment of segments) cuts.push(segment.endMs);
+  return { segments, cuts };
 }

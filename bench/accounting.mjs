@@ -158,7 +158,7 @@ function verify(result, people, days) {
   };
 }
 
-function calculateSummary(input) {
+function calculateSummary(input, quantitiesOnly = false) {
   const plan = prepareAccountingContext({
     query: input.query,
     arrangements: input.facts.arrangements,
@@ -169,6 +169,7 @@ function calculateSummary(input) {
     plan,
     assignmentContext(plan, input.facts.exceptions),
     false,
+    quantitiesOnly,
   );
 }
 const results = [];
@@ -180,8 +181,15 @@ for (const zone of ['UTC', 'Asia/Bangkok']) {
     const summary = calculateSummary(input);
     const validation = verify(full, people, days);
     assert.deepEqual(summary, { ...full, entries: [] });
+    assert.deepEqual(calculateSummary(input, true), {
+      ...full,
+      entries: [],
+      issues: [],
+      inputs: [],
+    });
     const samplesMs = [];
     const summarySamplesMs = [];
+    const quantitySamplesMs = [];
     for (let sample = 0; sample < samples; sample++) {
       let began = performance.now();
       const detailed = calculateWork(input);
@@ -189,6 +197,10 @@ for (const zone of ['UTC', 'Asia/Bangkok']) {
       began = performance.now();
       const summarized = calculateSummary(input);
       summarySamplesMs.push(performance.now() - began);
+      began = performance.now();
+      const quantities = calculateSummary(input, true);
+      quantitySamplesMs.push(performance.now() - began);
+      assert.deepEqual(quantities, { ...detailed, entries: [], issues: [], inputs: [] });
       assert.deepEqual(summarized, { ...detailed, entries: [] });
       verify(detailed, people, days);
     }
@@ -212,6 +224,8 @@ for (const zone of ['UTC', 'Asia/Bangkok']) {
       summarySamplesMs: summarySamplesMs.map((value) => Number(value.toFixed(3))),
       medianMs: median(samplesMs),
       summaryMedianMs: median(summarySamplesMs),
+      quantitySamplesMs: quantitySamplesMs.map((value) => Number(value.toFixed(3))),
+      quantityMedianMs: median(quantitySamplesMs),
       ...validation,
     });
   }
@@ -219,7 +233,7 @@ for (const zone of ['UTC', 'Asia/Bangkok']) {
 console.log(
   JSON.stringify(
     {
-      benchmark: 'calculateWork and summary-only',
+      benchmark: 'full, summary with diagnostics, and quantity-only accounting',
       node: process.version,
       warmupRunsPerCase: 1,
       measuredRunsPerCase: samples,

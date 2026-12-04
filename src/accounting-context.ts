@@ -269,13 +269,16 @@ export function collectGroups(
   query: WorkQuery,
   plan: AccountingContextPlan,
   perEngagement = false,
+  includeReferences = true,
 ): {
   readonly groups: readonly FactGroup[];
   readonly inputs: readonly InputReference[];
 } {
   const selected = selector(query);
   const groups = new OwnerIndex<FactGroup>();
-  const references = new Map<FactTable, Map<string, InputReference>>();
+  const references = includeReferences
+    ? new Map<FactTable, Map<string, InputReference>>()
+    : undefined;
   const recordedEvents = new Set<string>();
   const contextEventIds = new Set<string>();
   for (const event of facts.events) {
@@ -305,13 +308,14 @@ export function collectGroups(
     return group;
   };
   const reference = (table: FactTable, value: Entity, group?: FactGroup): void => {
+    if (!includeReferences) return;
     const ref = { table, id: value.id, revision: value.revision };
     if (perEngagement) group?.inputs.push(ref);
     else {
-      let rows = references.get(table);
+      let rows = references!.get(table);
       if (!rows) {
         rows = new Map();
-        references.set(table, rows);
+        references!.set(table, rows);
       }
       rows.set(value.id, ref);
     }
@@ -336,6 +340,7 @@ export function collectGroups(
     reference('exceptions', exception, group);
   }
   for (const group of groups.values()) {
+    if (group.leaveRanges.length < 2) continue;
     const merged = unionIntervals(group.leaveRanges);
     group.leaveRanges.length = 0;
     for (const interval of merged) group.leaveRanges.push(interval);
@@ -387,45 +392,49 @@ export function collectGroups(
     reference('events', event, group);
   }
   const policies = new Map<string, WorkTimePolicy>();
-  for (const policy of facts.policies) {
-    policies.set(policy.id, policy);
-  }
   const calendars = new Map<string, WorkFacts['calendars'][number]>();
-  for (const calendar of facts.calendars) {
-    calendars.set(calendar.id, calendar);
+  if (includeReferences) {
+    for (const policy of facts.policies) policies.set(policy.id, policy);
+    for (const calendar of facts.calendars) calendars.set(calendar.id, calendar);
   }
   const result = [...groups.values()].sort(
     (a, b) => compareText(a.personId, b.personId) || compareText(a.engagementId, b.engagementId),
   );
   for (const group of result) {
-    const groupPolicies = new Set<string>(),
-      groupCalendars = new Set<string>();
-    for (const arrangement of group.arrangements) {
-      if (arrangement.policyId !== undefined) groupPolicies.add(arrangement.policyId);
-      if (arrangement.calendarId !== undefined) groupCalendars.add(arrangement.calendarId);
-    }
-    for (const id of groupPolicies) {
-      const policy = policies.get(id);
-      if (policy) reference('policies', policy, group);
-    }
-    for (const id of groupCalendars) {
-      const calendar = calendars.get(id);
-      if (calendar) reference('calendars', calendar, group);
+    if (includeReferences) {
+      const groupPolicies = new Set<string>(),
+        groupCalendars = new Set<string>();
+      for (const arrangement of group.arrangements) {
+        if (arrangement.policyId !== undefined) groupPolicies.add(arrangement.policyId);
+        if (arrangement.calendarId !== undefined) groupCalendars.add(arrangement.calendarId);
+      }
+      for (const id of groupPolicies) {
+        const policy = policies.get(id);
+        if (policy) reference('policies', policy, group);
+      }
+      for (const id of groupCalendars) {
+        const calendar = calendars.get(id);
+        if (calendar) reference('calendars', calendar, group);
+      }
     }
     if (perEngagement)
       group.inputs.sort((a, b) => compareText(a.table, b.table) || compareText(a.id, b.id));
     group.arrangements.sort(
       (a, b) => compareText(a.effectiveFrom, b.effectiveFrom) || compareText(a.id, b.id),
     );
-    group.assignments.sort((a, b) => a.startMs - b.startMs || compareText(a.id, b.id));
-    group.records.sort((a, b) => a.startMs - b.startMs || compareText(a.id, b.id));
-    group.events.sort((a, b) => a.atMs - b.atMs || compareText(a.id, b.id));
-    group.exceptions.sort((a, b) => compareText(a.id, b.id));
+    if (includeReferences) {
+      group.assignments.sort((a, b) => a.startMs - b.startMs || compareText(a.id, b.id));
+      group.records.sort((a, b) => a.startMs - b.startMs || compareText(a.id, b.id));
+      group.events.sort((a, b) => a.atMs - b.atMs || compareText(a.id, b.id));
+      group.exceptions.sort((a, b) => compareText(a.id, b.id));
+    }
   }
   const inputs: InputReference[] = [];
-  for (const rows of references.values())
-    for (const reference of rows.values()) inputs.push(reference);
-  inputs.sort((a, b) => compareText(a.table, b.table) || compareText(a.id, b.id));
+  if (references)
+    for (const rows of references.values())
+      for (const reference of rows.values()) inputs.push(reference);
+  if (inputs.length > 1)
+    inputs.sort((a, b) => compareText(a.table, b.table) || compareText(a.id, b.id));
   return { groups: result, inputs };
 }
 

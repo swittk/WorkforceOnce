@@ -14,7 +14,6 @@ import { assertInterval, overlaps, subtractIntervals } from './intervals.js';
 import {
   arrangementRange,
   collectGroups,
-  recordAttributedTo,
   compareText,
   prepareAccountingContext,
   assignmentContext,
@@ -24,12 +23,15 @@ import { CalendarIndex } from './accounting-calendar.js';
 import type { CalendarSegment } from './accounting-calendar.js';
 import { prepareGroup } from './accounting-segments.js';
 import type { PreparedGroup } from './accounting-segments.js';
-import { intersectSortedIntervals, overlap, sweepTime } from './accounting-sweep.js';
+import { intersectSortedIntervals, overlap, sweepActiveTime } from './accounting-sweep.js';
 import type { TimeSpan } from './accounting-sweep.js';
 import { personSummaryFromEngagement, summarizePerson } from './person-accounting.js';
 import {
-  addEntry,
-  addSliceSummary,
+  addQuantity,
+  addWorkAttribution,
+  addDimensions,
+  entryAttribution,
+  type EntryAttribution,
   emptySummary,
   makeEntry,
   normalizeIssues,
@@ -86,21 +88,17 @@ function latenessIssues(
   context: Interval,
 ): WorkIssue[] {
   const result: WorkIssue[] = [];
-  for (const assignment of group.assignments) {
-    const expected = prepared.expectedByAssignment.get(assignment.id);
-    if (!expected?.length) continue;
-    if (assignment.startMs < context.startMs) {
-      // Earlier attendance is outside the complete fact set. Do not turn the
-      // clipped boundary into a new arrival; an initial break can move the true
-      // first required active instant into the fetched context.
-      const originalStart = subtractIntervals([assignment], assignment.breaks)[0]!.startMs;
-      if (originalStart < context.startMs) continue;
-    }
-    const exceptions = intersectSortedIntervals(prepared.exceptionCoverage, {
-      startMs: expected[0]!.startMs,
-      endMs: expected[expected.length - 1]!.endMs,
-    });
-    const needed = subtractIntervals(expected, exceptions);
+  if (!prepared.actual.length) return result;
+  for (const [assignmentId, planned] of prepared.expectedByAssignment) {
+    if (planned.originalStartMs < context.startMs) continue;
+    const expected = planned.pieces;
+    const exceptions = prepared.exceptionCoverage.length
+      ? intersectSortedIntervals(prepared.exceptionCoverage, {
+          startMs: expected[0]!.startMs,
+          endMs: expected[expected.length - 1]!.endMs,
+        })
+      : [];
+    const needed = exceptions.length ? subtractIntervals(expected, exceptions) : expected;
     if (!needed.length) continue;
     const first = needed[0]!.startMs;
     const arrival = firstCoverage(needed, prepared.actual);
@@ -113,7 +111,7 @@ function latenessIssues(
       message: 'Actual arrival is later than the expected start and its configured tolerance.',
       personId: group.personId,
       engagementId: group.engagementId,
-      sourceIds: [assignment.id],
+      sourceIds: [assignmentId],
       interval: { startMs: first, endMs: arrival },
     });
   }
@@ -127,12 +125,14 @@ function calculateGroup(
   calendars: CalendarIndex,
   includeEntries = true,
   physicalSpans?: TimeSpan[],
+  includeIssues = true,
 ): {
   readonly entries: WorkEntry[];
   readonly summary: WorkSummary;
   readonly issues: readonly WorkIssue[];
 } {
-  const prepared = prepareGroup(group, context, calendars.dates);
+  const summary = emptySummary(group);
+  const prepared = prepareGroup(group, context, calendars.dates, query, summary, includeIssues);
   if (physicalSpans) {
     for (const span of prepared.spans) {
       if (
@@ -144,8 +144,7 @@ function calculateGroup(
   }
   const calendar = calendars.build(group, context);
   const entries: WorkEntry[] = [];
-  const summary = emptySummary(group);
-  const issues: WorkIssue[] = [...prepared.issues, ...group.policyIssues];
+  const issues: WorkIssue[] = includeIssues ? [...prepared.issues, ...group.policyIssues] : [];
   const days = new Map<string, number>();
   const weeks = new Map<string, number>();
   let expectedWeeklyMinutes: number | undefined;
@@ -163,65 +162,13 @@ function calculateGroup(
   }
   if (consistentWeeklyExpectation && expectedWeeklyMinutes !== undefined)
     summary.expectedWeeklyMinutes = expectedWeeklyMinutes;
-  const plannedDuties = new Set<string>(),
-    plannedActivities = new Set<string>();
-  for (const assignment of group.assignments) {
-    if (!overlaps(calendars.day(assignment.rosterDate, assignment.timeZone), query)) continue;
-    summary.assignmentCount++;
-    const key =
-      assignment.dutyId === undefined
-        ? JSON.stringify(['assignment', assignment.id])
-        : JSON.stringify(['duty', assignment.dutyId]);
-    plannedDuties.add(key);
-    if (assignment.activityId !== undefined) {
-      const dimension = JSON.stringify([key, assignment.activityId]);
-      if (!plannedActivities.has(dimension)) {
-        plannedActivities.add(dimension);
-        summary.plannedDutiesByActivity[assignment.activityId] =
-          (summary.plannedDutiesByActivity[assignment.activityId] ?? 0) + 1;
-      }
-    }
-  }
-  summary.plannedDutyCount = plannedDuties.size;
-  const workedDuties = new Set<string>(),
-    workedActivities = new Set<string>();
-  const day = (date: string, zone: string) => calendars.day(date, zone);
-  for (const record of group.records) {
-    if (
-      record.state !== 'current' ||
-      record.kind !== 'active' ||
-      record.endMs === null ||
-      record.pendingBreak
-    )
-      continue;
-    if (!recordAttributedTo(record, query, day)) continue;
-    let worked = record.endMs - record.startMs;
-    for (const pause of record.breaks) worked -= pause.endMs - pause.startMs;
-    if (worked <= 0) continue;
-    const key =
-      record.dutyId !== undefined
-        ? JSON.stringify(['duty', record.dutyId])
-        : record.assignmentId !== undefined
-          ? JSON.stringify(['assignment', record.assignmentId])
-          : JSON.stringify(['record', record.id]);
-    workedDuties.add(key);
-    if (record.activityId !== undefined) {
-      const dimension = JSON.stringify([key, record.activityId]);
-      if (!workedActivities.has(dimension)) {
-        workedActivities.add(dimension);
-        summary.workedDutiesByActivity[record.activityId] =
-          (summary.workedDutiesByActivity[record.activityId] ?? 0) + 1;
-      }
-    }
-  }
-  summary.workedDutyCount = workedDuties.size;
-
   const issue = (
     code: string,
     message: string,
-    spans: readonly TimeSpan[],
+    spans: Iterable<TimeSpan>,
     interval: Interval,
   ): void => {
+    if (!includeIssues) return;
     issues.push({
       code,
       severity: 'blocking',
@@ -233,30 +180,49 @@ function calculateGroup(
     });
   };
   const emit = (
-    interval: Interval,
+    startMs: number,
+    endMs: number,
     metadata: CalendarSegment,
-    spans: readonly TimeSpan[],
+    spans: ReadonlySet<TimeSpan>,
     kind: WorkEntry['kind'],
     timeClass: WorkEntry['timeClass'],
     paid: boolean,
     credited: boolean,
+    attribution?: EntryAttribution,
   ): void => {
-    const clipped = overlap(interval, query);
-    if (!clipped) return;
-    if (includeEntries) {
-      const entry = makeEntry(group, clipped, metadata, spans, kind, timeClass, paid, credited);
-      entries.push(entry);
-      addEntry(summary, entry);
-    } else addSliceSummary(summary, clipped, metadata, spans, kind, timeClass, paid, credited);
+    startMs = Math.max(startMs, query.startMs);
+    endMs = Math.min(endMs, query.endMs);
+    if (startMs >= endMs) return;
+    const duration = endMs - startMs;
+    addQuantity(
+      summary,
+      kind,
+      timeClass,
+      duration,
+      credited ? duration : 0,
+      paid,
+      metadata.dayKind,
+    );
+    if (includeEntries)
+      entries.push(
+        makeEntry(
+          group,
+          { startMs, endMs },
+          metadata,
+          attribution ?? entryAttribution(metadata, spans),
+          kind,
+          timeClass,
+          paid,
+          credited,
+        ),
+      );
   };
   let calendarCursor = 0;
-  const cuts: number[] = [];
-  for (const segment of calendar) cuts.push(segment.startMs, segment.endMs);
-  for (const slice of sweepTime(prepared.spans, cuts)) {
-    while (calendar[calendarCursor]!.endMs <= slice.startMs) calendarCursor++;
-    const metadata = calendar[calendarCursor]!;
+  for (const slice of sweepActiveTime(prepared.spans, calendar.cuts)) {
+    while (calendar.segments[calendarCursor]!.endMs <= slice.startMs) calendarCursor++;
+    const metadata = calendar.segments[calendarCursor]!;
     const clipped = overlap(slice, query);
-    if (metadata.problems.length) {
+    if (includeIssues && metadata.problems.length) {
       const ids = new Set<string>();
       for (const spans of [
         slice.work,
@@ -266,7 +232,8 @@ function calculateGroup(
         slice.exceptions,
       ])
         for (const span of spans) ids.add(span.source.id);
-      if (metadata.arrangement) ids.add(metadata.arrangement.id);
+      if (metadata.arrangementIndex !== undefined)
+        ids.add(group.arrangements[metadata.arrangementIndex]!.id);
       const problemSourceIds = [...ids].sort(compareText);
       for (const code of metadata.problems) {
         issues.push({
@@ -287,12 +254,12 @@ function calculateGroup(
     }
     if (clipped) {
       const duration = clipped.endMs - clipped.startMs;
-      if (slice.expected.length) summary.plannedMs += duration;
-      if (slice.work.length && !slice.expected.length) summary.outsidePlanMs += duration;
-      if (slice.expected.length && !slice.work.length && !slice.exceptions.length)
+      if (slice.expected.size) summary.plannedMs += duration;
+      if (slice.work.size && !slice.expected.size) summary.outsidePlanMs += duration;
+      if (slice.expected.size && !slice.work.size && !slice.exceptions.size)
         summary.unexplainedMs += duration;
     }
-    if (slice.expected.length && !slice.work.length && !slice.exceptions.length) {
+    if (includeIssues && slice.expected.size && !slice.work.size && !slice.exceptions.size) {
       issue(
         'unexplained-attendance',
         'Expected active time has no reconciled work or approved exception.',
@@ -301,7 +268,15 @@ function calculateGroup(
       );
     }
 
-    if (slice.work.length) {
+    if (slice.work.size) {
+      // All work-class splits of this slice have identical attribution.
+      const attribution =
+        includeEntries && clipped ? entryAttribution(metadata, slice.work) : undefined;
+      if (clipped) {
+        const duration = clipped.endMs - clipped.startMs;
+        if (attribution) addDimensions(summary, attribution, duration);
+        else addWorkAttribution(summary, metadata, slice.work, duration);
+      }
       const dayKey = metadata.dayKey;
       const before = days.get(dayKey) ?? 0;
       const threshold = metadata.policy?.dailyThresholdMinutes;
@@ -321,42 +296,49 @@ function calculateGroup(
         );
         if (regularMs > 0)
           emit(
-            { startMs: slice.startMs, endMs: slice.startMs + regularMs },
+            slice.startMs,
+            slice.startMs + regularMs,
             metadata,
             slice.work,
             'work',
             metadata.policy ? 'regular' : 'unclassified',
             true,
             true,
+            attribution,
           );
         if (regularMs < ordinaryMs)
           emit(
-            { startMs: slice.startMs + regularMs, endMs: ordinaryEnd },
+            slice.startMs + regularMs,
+            ordinaryEnd,
             metadata,
             slice.work,
             'work',
             'weekly-overtime',
             true,
             true,
+            attribution,
           );
         if (metadata.weekKey) weeks.set(metadata.weekKey, weekBefore + ordinaryMs);
       }
       if (ordinaryEnd < slice.endMs)
         emit(
-          { startMs: ordinaryEnd, endMs: slice.endMs },
+          ordinaryEnd,
+          slice.endMs,
           metadata,
           slice.work,
           'work',
           'daily-overtime',
           true,
           true,
+          attribution,
         );
       days.set(dayKey, before + slice.endMs - slice.startMs);
     }
 
-    if (slice.standby.length) emit(slice, metadata, slice.standby, 'standby', null, false, false);
+    if (slice.standby.size)
+      emit(slice.startMs, slice.endMs, metadata, slice.standby, 'standby', null, false, false);
     // Simultaneous active evidence takes precedence over break evidence.
-    if (slice.breaks.length && !slice.work.length) {
+    if (slice.breaks.size && !slice.work.size) {
       let paid = false;
       let unpaid = false;
       for (const span of slice.breaks) {
@@ -365,7 +347,7 @@ function calculateGroup(
         if (paid && unpaid) break;
       }
       const conflict = paid && unpaid;
-      if (conflict)
+      if (includeIssues && conflict)
         issue(
           'break-treatment-conflict',
           'Overlapping break evidence disagrees about paid treatment.',
@@ -373,7 +355,8 @@ function calculateGroup(
           slice,
         );
       emit(
-        slice,
+        slice.startMs,
+        slice.endMs,
         metadata,
         slice.breaks,
         'break',
@@ -382,11 +365,11 @@ function calculateGroup(
         paid && !conflict && metadata.policy?.paidBreaks === 'include',
       );
     }
-    if (slice.exceptions.length) {
-      const exception = slice.exceptions[0]!.source as WorkException;
+    if (slice.exceptions.size) {
+      const exception = slice.exceptions.values().next().value!.source as WorkException;
       let conflictingTreatment = false;
-      for (let index = 1; index < slice.exceptions.length; index++) {
-        const value = slice.exceptions[index]!.source as WorkException;
+      for (const span of slice.exceptions) {
+        const value = span.source as WorkException;
         if (
           value.type !== exception.type ||
           value.code !== exception.code ||
@@ -396,23 +379,24 @@ function calculateGroup(
           break;
         }
       }
-      if (conflictingTreatment)
+      if (includeIssues && conflictingTreatment)
         issue(
           'overlapping-exceptions',
           'Overlapping exceptions have different codes or treatment and need reconciliation.',
           slice.exceptions,
           slice,
         );
-      if (slice.work.length)
+      if (includeIssues && slice.work.size)
         issue(
           'work-exception-conflict',
           'Actual work overlaps an approved exception; work is retained and exception credit is withheld.',
           [...slice.work, ...slice.exceptions],
           slice,
         );
-      if (!slice.work.length && !conflictingTreatment) {
+      if (!slice.work.size && !conflictingTreatment) {
         emit(
-          slice,
+          slice.startMs,
+          slice.endMs,
           metadata,
           slice.exceptions,
           exception.type,
@@ -423,7 +407,9 @@ function calculateGroup(
       }
     }
   }
-  for (const problem of latenessIssues(group, prepared, calendar, context)) issues.push(problem);
+  if (includeIssues)
+    for (const problem of latenessIssues(group, prepared, calendar.segments, context))
+      issues.push(problem);
   return { entries, summary, issues };
 }
 
@@ -460,9 +446,10 @@ export function calculatePreparedWork(
   plan: AccountingContextPlan,
   needed: Interval,
   includeEntries = true,
+  quantitiesOnly = false,
 ): WorkCalculation {
   const query = plan.query;
-  const selected = collectGroups(facts, query, plan);
+  const selected = collectGroups(facts, query, plan, false, !quantitiesOnly);
   const calendars = new CalendarIndex(facts, plan.dates);
   const entries: WorkEntry[] = [];
   const summaries: WorkSummary[] = [];
@@ -486,6 +473,7 @@ export function calculatePreparedWork(
         calendars,
         includeEntries,
         physicalSpans,
+        !quantitiesOnly,
       );
       for (const entry of result.entries) entries.push(entry);
       summaries.push(result.summary);
@@ -494,17 +482,25 @@ export function calculatePreparedWork(
       else personSummaries.push(personSummaryFromEngagement(result.summary));
     }
     if (physicalSpans)
-      personSummaries.push(summarizePerson(personId, engagementIds!, physicalSpans, query, issues));
+      personSummaries.push(
+        summarizePerson(
+          personId,
+          engagementIds!,
+          physicalSpans,
+          query,
+          quantitiesOnly ? undefined : issues,
+        ),
+      );
     first = end;
   }
-  sortEntries(entries);
+  if (entries.length > 1) sortEntries(entries);
   return {
     query,
     context: needed,
     entries,
     summaries,
     personSummaries,
-    issues: normalizeIssues(issues),
+    issues: issues.length ? normalizeIssues(issues) : [],
     inputs: selected.inputs,
   };
 }

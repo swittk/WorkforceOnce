@@ -13,52 +13,86 @@ export interface TimeSlice extends Interval {
   readonly expected: readonly TimeSpan[];
   readonly exceptions: readonly TimeSpan[];
 }
-type Event = { time: number; span?: TimeSpan; add: boolean };
+/** Internal synchronous view. Active sets are valid until the next advance.
+ * Callers must not retain or mutate them. The snapshot iterator below is safe
+ * for callers retaining earlier slices.
+ */
+export interface ActiveTimeSlice extends Interval {
+  readonly work: ReadonlySet<TimeSpan>;
+  readonly standby: ReadonlySet<TimeSpan>;
+  readonly breaks: ReadonlySet<TimeSpan>;
+  readonly expected: ReadonlySet<TimeSpan>;
+  readonly exceptions: ReadonlySet<TimeSpan>;
+}
 
-/** A boundary sweep; running cost depends on input changes, never elapsed minutes. */
+/** Merge the sorted starts, ends and calendar cuts without allocating boundary
+ * objects. End events precede start events at the same instant (half-open).
+ * Stable sorting preserves input order for simultaneous starts.
+ */
+export function* sweepActiveTime(
+  spans: readonly TimeSpan[],
+  sortedCuts: readonly number[],
+): IterableIterator<ActiveTimeSlice> {
+  const starts = [...spans],
+    ends = [...spans];
+  starts.sort((a, b) => a.startMs - b.startMs);
+  ends.sort((a, b) => a.endMs - b.endMs);
+  const work = new Set<TimeSpan>(),
+    standby = new Set<TimeSpan>(),
+    breaks = new Set<TimeSpan>(),
+    expected = new Set<TimeSpan>(),
+    exceptions = new Set<TimeSpan>();
+  const sets = { work, standby, break: breaks, expected, exception: exceptions };
+  const slice = { startMs: 0, endMs: 0, work, standby, breaks, expected, exceptions };
+  let i = 0,
+    j = 0,
+    k = 0;
+  let startMs = Math.min(
+    starts[0]?.startMs ?? Infinity,
+    ends[0]?.endMs ?? Infinity,
+    sortedCuts[0] ?? Infinity,
+  );
+  while (startMs !== Infinity) {
+    while (j < ends.length && ends[j]!.endMs === startMs) {
+      const span = ends[j++]!;
+      sets[span.kind].delete(span);
+    }
+    while (i < starts.length && starts[i]!.startMs === startMs) {
+      const span = starts[i++]!;
+      sets[span.kind].add(span);
+    }
+    while (k < sortedCuts.length && sortedCuts[k] === startMs) k++;
+    const endMs = Math.min(
+      starts[i]?.startMs ?? Infinity,
+      ends[j]?.endMs ?? Infinity,
+      sortedCuts[k] ?? Infinity,
+    );
+    if (endMs === Infinity) break;
+    if (work.size || standby.size || breaks.size || expected.size || exceptions.size) {
+      slice.startMs = startMs;
+      slice.endMs = endMs;
+      yield slice;
+    }
+    startMs = endMs;
+  }
+}
+
+/** Stable snapshots for callers that retain previously yielded provenance. */
 export function* sweepTime(
   spans: readonly TimeSpan[],
   cuts: readonly number[],
 ): IterableIterator<TimeSlice> {
-  const events: Event[] = [];
-  for (const span of spans) {
-    events.push({ time: span.startMs, span, add: true }, { time: span.endMs, span, add: false });
-  }
-  for (const time of cuts) events.push({ time, add: false });
-  events.sort((a, b) => a.time - b.time || Number(a.add) - Number(b.add));
-  const work = new Set<TimeSpan>(),
-    standby = new Set<TimeSpan>(),
-    breaks = new Set<TimeSpan>();
-  const expected = new Set<TimeSpan>(),
-    exceptions = new Set<TimeSpan>();
-  const sets = { work, standby, break: breaks, expected, exception: exceptions };
+  const sortedCuts = [...cuts].sort((a, b) => a - b);
   const empty: readonly TimeSpan[] = [];
-  let i = 0;
-  while (i < events.length) {
-    const startMs = events[i]!.time;
-    while (i < events.length && events[i]!.time === startMs) {
-      const event = events[i++]!;
-      if (event.span) {
-        const set = sets[event.span.kind];
-        if (event.add) set.add(event.span);
-        else set.delete(event.span);
-      }
-    }
-    if (i === events.length) break;
-    const endMs = events[i]!.time;
-    if (
-      startMs === endMs ||
-      !(work.size || standby.size || breaks.size || expected.size || exceptions.size)
-    )
-      continue;
+  for (const slice of sweepActiveTime(spans, sortedCuts)) {
     yield {
-      startMs,
-      endMs,
-      work: work.size ? [...work] : empty,
-      standby: standby.size ? [...standby] : empty,
-      breaks: breaks.size ? [...breaks] : empty,
-      expected: expected.size ? [...expected] : empty,
-      exceptions: exceptions.size ? [...exceptions] : empty,
+      startMs: slice.startMs,
+      endMs: slice.endMs,
+      work: slice.work.size ? [...slice.work] : empty,
+      standby: slice.standby.size ? [...slice.standby] : empty,
+      breaks: slice.breaks.size ? [...slice.breaks] : empty,
+      expected: slice.expected.size ? [...slice.expected] : empty,
+      exceptions: slice.exceptions.size ? [...slice.exceptions] : empty,
     };
   }
 }

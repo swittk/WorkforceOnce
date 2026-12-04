@@ -284,7 +284,7 @@ selected engagements. Never reset weekly thresholds by prefiltering locations.
 Accounting entries retain activity/location attribution; dimensional work totals
 can overlap. Include entries when detailed attribution is needed. summarize,
 summarizePeople and composed queries without entries aggregate through the same quantity
-calculation without constructing detailed entry objects.
+calculation without constructing detailed entry objects. The quantity-only time.summarize and time.summarizePeople methods also omit unused input references and discrepancy construction. Use calculate or a composed query when diagnostics or review evidence is required.
 
 assignmentCount counts physical planned segments. plannedDutyCount and
 workedDutyCount count distinct logical occurrences, with corresponding activity

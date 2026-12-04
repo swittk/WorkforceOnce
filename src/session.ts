@@ -37,7 +37,7 @@ export class Session {
     const rows: Record<string, Entity[]> = Object.create(null);
     let remaining = 0;
     for (const [name, query] of Object.entries(queries)) {
-      pending[name] = { ...query, limit: 1000 };
+      pending[name] = { ...query, limit: 10000 };
       rows[name] = [];
       remaining++;
     }

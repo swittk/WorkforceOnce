@@ -42,14 +42,14 @@ export function emptySummary(group: FactGroup): MutableSummary {
     byLocation: Object.create(null) as Record<string, number>,
   };
 }
-export function sourceIds(spans: readonly TimeSpan[]): string[] {
+export function sourceIds(spans: Iterable<TimeSpan>): string[] {
   const ids = new Set<string>();
   for (const span of spans) ids.add(span.source.id);
   return [...ids].sort(compareText);
 }
 function attribution(
   metadata: CalendarSegment,
-  spans: readonly TimeSpan[],
+  spans: ReadonlySet<TimeSpan>,
   withSourceIds: boolean,
 ) {
   const codes = new Set(metadata.codes),
@@ -66,17 +66,59 @@ function attribution(
   }
   return { codes, activities, locations, ids };
 }
+export interface EntryAttribution {
+  readonly codes: readonly string[];
+  readonly activityIds: readonly string[];
+  readonly locationIds: readonly string[];
+  readonly sourceIds: readonly string[];
+}
+const EMPTY_IDS: readonly string[] = [];
+/** The common one-source case needs no Sets for source/activity/location. */
+function workCodes(metadata: CalendarSegment, sourceCodes: readonly string[]): readonly string[] {
+  if (!sourceCodes.length) return metadata.codes;
+  if (sourceCodes.length === 1 && !metadata.codes.length) return sourceCodes;
+  const codes = new Set(metadata.codes);
+  for (const code of sourceCodes) codes.add(code);
+  return [...codes].sort(compareText);
+}
+export function entryAttribution(
+  metadata: CalendarSegment,
+  spans: ReadonlySet<TimeSpan>,
+): EntryAttribution {
+  if (spans.size === 1) {
+    const source = spans.values().next().value!.source;
+    return {
+      codes: workCodes(
+        metadata,
+        'classificationCodes' in source
+          ? source.classificationCodes
+          : 'code' in source
+            ? [source.code]
+            : EMPTY_IDS,
+      ),
+      activityIds: 'activityId' in source && source.activityId ? [source.activityId] : EMPTY_IDS,
+      locationIds: 'locationId' in source && source.locationId ? [source.locationId] : EMPTY_IDS,
+      sourceIds: [source.id],
+    };
+  }
+  const { codes, activities, locations, ids } = attribution(metadata, spans, true);
+  return {
+    codes: [...codes].sort(compareText),
+    activityIds: [...activities].sort(compareText),
+    locationIds: [...locations].sort(compareText),
+    sourceIds: [...ids!].sort(compareText),
+  };
+}
 export function makeEntry(
   group: FactGroup,
   interval: Interval,
   metadata: CalendarSegment,
-  spans: readonly TimeSpan[],
+  dimensions: EntryAttribution,
   kind: WorkEntry['kind'],
   timeClass: WorkEntry['timeClass'],
   paid: boolean,
   credited: boolean,
 ): WorkEntry {
-  const { codes, activities, locations, ids } = attribution(metadata, spans, true);
   const quantityMs = interval.endMs - interval.startMs;
   return {
     ...interval,
@@ -89,74 +131,73 @@ export function makeEntry(
     paid,
     localDate: metadata.localDate,
     dayKind: metadata.dayKind,
-    codes: [...codes].sort(compareText),
-    activityIds: [...activities].sort(compareText),
-    locationIds: [...locations].sort(compareText),
-    sourceIds: [...ids!].sort(compareText),
+    ...dimensions,
     ...(metadata.policy
       ? { policyId: metadata.policy.id, policyRevision: metadata.policy.revision }
       : {}),
   };
 }
-/** Dimensional subtotals are worked-time attribution and can overlap. */
-type Quantity = Pick<
-  WorkEntry,
-  'kind' | 'timeClass' | 'quantityMs' | 'creditedMs' | 'paid' | 'dayKind'
-> & {
-  readonly codes: Iterable<string>;
-  readonly activityIds: Iterable<string>;
-  readonly locationIds: Iterable<string>;
-};
-export function addEntry(summary: MutableSummary, entry: Quantity): void {
-  const duration = entry.quantityMs;
-  summary.creditedMs += entry.creditedMs;
-  if (entry.kind === 'work') {
+/** All output modes use the same quantity accounting. */
+export function addQuantity(
+  summary: MutableSummary,
+  kind: WorkEntry['kind'],
+  timeClass: WorkEntry['timeClass'],
+  duration: number,
+  creditedMs: number,
+  paid: boolean,
+  dayKind: DayKind | null,
+): void {
+  summary.creditedMs += creditedMs;
+  if (kind === 'work') {
     summary.workedMs += duration;
-    if (entry.timeClass === 'daily-overtime') summary.dailyOvertimeMs += duration;
-    else if (entry.timeClass === 'weekly-overtime') summary.weeklyOvertimeMs += duration;
-    else if (entry.timeClass === 'unclassified') summary.unclassifiedMs += duration;
+    if (timeClass === 'daily-overtime') summary.dailyOvertimeMs += duration;
+    else if (timeClass === 'weekly-overtime') summary.weeklyOvertimeMs += duration;
+    else if (timeClass === 'unclassified') summary.unclassifiedMs += duration;
     else summary.regularMs += duration;
-    if (entry.dayKind !== null) summary.byDayKind[entry.dayKind] += duration;
-    for (const code of entry.codes) summary.byCode[code] = (summary.byCode[code] ?? 0) + duration;
-    for (const id of entry.activityIds)
-      summary.byActivity[id] = (summary.byActivity[id] ?? 0) + duration;
-    for (const id of entry.locationIds)
-      summary.byLocation[id] = (summary.byLocation[id] ?? 0) + duration;
-  } else if (entry.kind === 'break') {
+    if (dayKind !== null) summary.byDayKind[dayKind] += duration;
+  } else if (kind === 'break') {
     summary.breakMs += duration;
-    if (entry.paid) summary.paidBreakMs += duration;
-  } else if (entry.kind === 'standby') summary.standbyMs += duration;
-  else if (entry.kind === 'leave') {
-    if (entry.paid) summary.paidLeaveMs += duration;
+    if (paid) summary.paidBreakMs += duration;
+  } else if (kind === 'standby') summary.standbyMs += duration;
+  else if (kind === 'leave') {
+    if (paid) summary.paidLeaveMs += duration;
     else summary.unpaidLeaveMs += duration;
   } else summary.absenceMs += duration;
 }
-/** Same quantity aggregation, without constructing or sorting a detailed entry. */
-export function addSliceSummary(
-  summary: MutableSummary,
-  interval: Interval,
-  metadata: CalendarSegment,
-  spans: readonly TimeSpan[],
-  kind: WorkEntry['kind'],
-  timeClass: WorkEntry['timeClass'],
-  paid: boolean,
-  credited: boolean,
-): void {
-  const duration = interval.endMs - interval.startMs;
-  const dimensions = kind === 'work' ? attribution(metadata, spans, false) : undefined;
-  addEntry(summary, {
-    kind,
-    timeClass,
-    quantityMs: duration,
-    creditedMs: credited ? duration : 0,
-    paid,
-    dayKind: metadata.dayKind,
-    codes: dimensions?.codes ?? [],
-    activityIds: dimensions?.activities ?? [],
-    locationIds: dimensions?.locations ?? [],
-  });
+function addDimension(totals: Record<string, number>, id: string, duration: number): void {
+  totals[id] = (totals[id] ?? 0) + duration;
 }
-
+export function addDimensions(
+  summary: MutableSummary,
+  dimensions: EntryAttribution,
+  duration: number,
+): void {
+  for (const code of dimensions.codes) addDimension(summary.byCode, code, duration);
+  for (const id of dimensions.activityIds) addDimension(summary.byActivity, id, duration);
+  for (const id of dimensions.locationIds) addDimension(summary.byLocation, id, duration);
+}
+/** Only quantities, without constructing output attribution arrays. */
+export function addWorkAttribution(
+  summary: MutableSummary,
+  metadata: CalendarSegment,
+  spans: ReadonlySet<TimeSpan>,
+  duration: number,
+): void {
+  if (spans.size === 1) {
+    const source = spans.values().next().value!.source;
+    if ('classificationCodes' in source) {
+      if (source.activityId) addDimension(summary.byActivity, source.activityId, duration);
+      if (source.locationId) addDimension(summary.byLocation, source.locationId, duration);
+      for (const code of workCodes(metadata, source.classificationCodes))
+        addDimension(summary.byCode, code, duration);
+      return;
+    }
+  }
+  const { codes, activities, locations } = attribution(metadata, spans, false);
+  for (const code of codes) addDimension(summary.byCode, code, duration);
+  for (const id of activities) addDimension(summary.byActivity, id, duration);
+  for (const id of locations) addDimension(summary.byLocation, id, duration);
+}
 /** Coalesce adjacent instances of one discrepancy without dropping provenance. */
 export function normalizeIssues(issues: readonly WorkIssue[]): WorkIssue[] {
   const buckets = new Map<string, WorkIssue[]>();
