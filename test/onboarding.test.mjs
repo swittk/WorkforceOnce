@@ -11,3 +11,7 @@ test('configured working-time and review example', async () => {
 test('advanced valuation onboarding example', async () => {
   await import('../examples/valuation.mjs');
 });
+
+test('optional workforce extensions onboarding example', async () => {
+  await import('../examples/workforce-extensions.mjs');
+});

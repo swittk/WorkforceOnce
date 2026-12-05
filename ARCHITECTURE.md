@@ -29,6 +29,15 @@ there is no separately maintained signature catalogue.
 Files above are under src/. Read the resource JSDoc and
 [DOMAIN.md](DOMAIN.md) for terminology.
 
+Optional extensions have separate owners: derived-time.ts compiles and
+allocates additive labels on the primary classification fragments;
+constraints.ts evaluates explicit physical work/rest rules using interval
+algebra, cached calendar dates and bounded logical-duty selectors;
+leave-ledger.ts validates dated quantities, and leave-balances.ts uses
+the existing session runner and one account revision for grants and
+reservations. Ordinary time calculations never read a leave account or
+run constraint checks.
+
 ## Trace a mutation
 
 Example: attendance.confirmAssignment.

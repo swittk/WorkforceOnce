@@ -10,6 +10,8 @@ import type {
 import { assertLocalDate } from './time.js';
 import { validateLocalSegment, validatePattern } from './planning.js';
 import { compileOvertime } from './overtime-policy.js';
+import { compileDerived } from './derived-time.js';
+import { validateLeaveAccount, LEAVE_PREFIX } from './leave-ledger.js';
 
 export function assertInterval(value: Interval): void {
   if (
@@ -96,6 +98,7 @@ export function validateEntity<K extends Table>(table: K, entity: Tables[K]): vo
       if (!Number.isInteger(row.weekStartsOn) || row.weekStartsOn < 0 || row.weekStartsOn > 6)
         throw new WorkforceError('INVALID_POLICY', 'Week start must be 0 through 6.');
       compileOvertime(row);
+      compileDerived(row);
       minutes(row.latenessToleranceMinutes, 'Lateness tolerance');
       const codes = new Set<string>();
       for (const window of row.windows) {
@@ -178,9 +181,20 @@ export function validateEntity<K extends Table>(table: K, entity: Tables[K]): vo
       assertText(row.source.id, 'Source identity');
       break;
     }
+    case 'leaveAccounts':
+      validateLeaveAccount(value as Tables['leaveAccounts']);
+      break;
     case 'exceptions': {
       const row = value as Tables['exceptions'];
       assertText(row.code, 'Exception code');
+      if (
+        row.id.startsWith(LEAVE_PREFIX) !== Boolean(row.leaveBalance) ||
+        (row.leaveBalance && row.type !== 'leave')
+      )
+        throw new WorkforceError(
+          'INVALID_RECORD',
+          'Tracked leave identity and account link must agree.',
+        );
       if (row.period.kind === 'interval') assertInterval(row.period);
       else {
         assertDate(row.period.startDate);

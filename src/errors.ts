@@ -13,6 +13,7 @@ export type ErrorCode =
   | 'INVALID_TRANSITION'
   | 'INCOMPLETE_CONTEXT'
   | 'REVIEW_BLOCKED'
+  | 'INSUFFICIENT_LEAVE_BALANCE'
   | 'LIMIT_EXCEEDED';
 /**
  * Rejected operation or invalid domain input. Calculation discrepancies are returned separately as

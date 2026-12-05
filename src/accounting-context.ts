@@ -20,6 +20,7 @@ import { localDayInterval, validateOvertimePeriod } from './time.js';
 import { AccountingDates } from './accounting-dates.js';
 import { intersectSortedIntervals, overlap } from './accounting-sweep.js';
 import { periodRuleKey } from './overtime-policy.js';
+import { derivedKey, compileDerived } from './derived-time.js';
 
 export interface FactGroup {
   readonly personId: string;
@@ -164,6 +165,47 @@ function transitionWindow(
   return oldPeriod && nextPeriod ? envelope(oldPeriod, nextPeriod) : (oldPeriod ?? nextPeriod);
 }
 
+function derivedWindow(
+  row: DatedArrangement,
+  period: Interval,
+  dates: AccountingDates,
+): Interval | undefined {
+  let result: Interval | undefined;
+  for (const rule of row.policy?.derivedTimeCodes ?? []) {
+    if (!(rule.afterMinutes && rule.afterMinutes > 0)) continue;
+    const bucket = rule.period;
+    const range = dates.expand(
+      period,
+      row.arrangement.timeZone,
+      row.policy!.weekStartsOn,
+      bucket?.kind === 'day' ? undefined : bucket,
+    );
+    result = result ? envelope(result, range) : range;
+  }
+  return result;
+}
+function derivedTransition(
+  old: DatedArrangement,
+  next: DatedArrangement,
+  dates: AccountingDates,
+): Interval | undefined {
+  if (!Number.isFinite(old.range.endMs)) return;
+  if (!old.policy?.derivedTimeCodes?.length && !next.policy?.derivedTimeCodes?.length) return;
+  if (
+    old.arrangement.timeZone === next.arrangement.timeZone &&
+    old.arrangement.calendarId === next.arrangement.calendarId &&
+    derivedKey(old.policy) === derivedKey(next.policy)
+  )
+    return;
+  const a = derivedWindow(old, { startMs: old.range.endMs - 1, endMs: old.range.endMs }, dates);
+  const b = derivedWindow(
+    next,
+    { startMs: next.range.startMs, endMs: next.range.startMs + 1 },
+    dates,
+  );
+  if (!(a && overlaps(a, next.range)) && !(b && overlaps(b, old.range))) return;
+  return a && b ? envelope(a, b) : (a ?? b);
+}
 /** Resolve each engagement independently; only the database fetch uses their union envelope. */
 export function prepareAccountingContext(input: ContextInput): AccountingContextPlan {
   const { query } = input;
@@ -173,6 +215,7 @@ export function prepareAccountingContext(input: ContextInput): AccountingContext
   const policies = new Map<string, WorkTimePolicy>();
   for (const policy of input.policies) {
     validateOvertimePeriod(policy.periodOvertime?.period);
+    if (policy.derivedTimeCodes?.length) compileDerived(policy);
     policies.set(policy.id, policy);
   }
   const byOwner = new OwnerIndex<DatedArrangement[]>();
@@ -195,12 +238,22 @@ export function prepareAccountingContext(input: ContextInput): AccountingContext
   let window: Interval = { startMs: query.startMs, endMs: query.endMs };
   for (const rows of byOwner.values()) {
     let context: Interval = { startMs: query.startMs, endMs: query.endMs };
+    let tagContext = context;
+    for (const row of rows) {
+      if (!row.policy?.derivedTimeCodes?.length) continue;
+      const relevant = overlap(query, row.range);
+      if (!relevant) continue;
+      const window = derivedWindow(row, relevant, dates);
+      if (window) tagContext = envelope(tagContext, window);
+    }
+    // Report-derived labels only depend on primary classification, not on
+    // other derived labels. Expand primary buckets once over this envelope.
     for (const row of rows) {
       const { arrangement, range, policy } = row;
       const period = countingPeriod(policy);
       const candidate = period
-        ? dates.expand(query, arrangement.timeZone, policy!.weekStartsOn, period)
-        : query;
+        ? dates.expand(tagContext, arrangement.timeZone, policy!.weekStartsOn, period)
+        : tagContext;
       const relevant = overlap(candidate, range);
       if (!relevant) continue;
       context = envelope(
@@ -208,6 +261,7 @@ export function prepareAccountingContext(input: ContextInput): AccountingContext
         dates.expand(relevant, arrangement.timeZone, policy?.weekStartsOn ?? 1, period),
       );
     }
+    context = envelope(context, tagContext);
     // Check original effective boundaries, not clipped calendar segments.
     // This also finds a predecessor outside the new policy's counting week.
     rows.sort(
@@ -220,24 +274,43 @@ export function prepareAccountingContext(input: ContextInput): AccountingContext
       const old = rows[i - 1]!,
         next = rows[i]!;
       const conflict = transitionWindow(old, next, dates);
-      if (!conflict || !overlaps(conflict, seed)) continue;
-      context = envelope(context, conflict);
-      const ids = new Set([
-        old.arrangement.id,
-        next.arrangement.id,
-        ...(old.policy ? [old.policy.id] : []),
-        ...(next.policy ? [next.policy.id] : []),
-      ]);
-      policyIssues.push({
-        code: 'period-policy-conflict',
-        severity: 'blocking',
-        message:
-          'A longer-period overtime rule, counting boundary, time zone or calendar changes within a counting period.',
-        personId: next.arrangement.personId,
-        engagementId: next.arrangement.engagementId,
-        sourceIds: [...ids].sort(compareText),
-        interval: conflict,
-      });
+      const tags = derivedTransition(old, next, dates);
+      const addConflict = (
+        range: Interval | undefined,
+        code: string,
+        message: string,
+        relevant: Interval,
+      ) => {
+        if (!range || !overlaps(range, relevant)) return;
+        context = envelope(context, range);
+        const ids = new Set([
+          old.arrangement.id,
+          next.arrangement.id,
+          ...(old.policy ? [old.policy.id] : []),
+          ...(next.policy ? [next.policy.id] : []),
+        ]);
+        policyIssues.push({
+          code,
+          severity: 'blocking',
+          message,
+          personId: next.arrangement.personId,
+          engagementId: next.arrangement.engagementId,
+          sourceIds: [...ids].sort(compareText),
+          interval: range,
+        });
+      };
+      addConflict(
+        conflict,
+        'period-policy-conflict',
+        'A longer-period overtime rule, counting boundary, time zone or calendar changes within a counting period.',
+        seed,
+      );
+      addConflict(
+        tags,
+        'derived-policy-conflict',
+        'A cumulative derived time code, time zone or calendar changes within its counting period.',
+        tagContext,
+      );
     }
     engagements.set(rows[0]!.arrangement, { context, policyIssues });
     window = envelope(window, context);

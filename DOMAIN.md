@@ -91,6 +91,36 @@ jurisdiction-specific defaults are inferred. The bounded valuation rules do
 not implement an arbitrary enterprise rule graph or cumulative premium
 decisions across multiple separate rules.
 
+## Derived labels, constraints and entitlement capacity
+
+Derived time codes are additive classifications of reconciled primary
+fragments. They select original time classes/categories, authored/window
+codes, day kinds or tier names, never other derived codes. Each counter
+belongs to its own local date/period and counts only matching time. Complete
+tag buckets and upstream primary counting buckets must be read before
+clipping. The original physical, credit and overtime partitions remain
+unchanged.
+
+Work constraints are an explicit independent read-only evaluation of planned
+or observed facts. They use physical unions, complete local counting
+buckets and preceding rest/streak context. Minimum-break checks additionally
+load target logical-duty identities and their full physical envelopes.
+The host owns policy selection and publication authorization. A check is
+not a concurrency lock or a persisted review.
+
+Entitlement accounts carry dated grants and explicit reservation allocations.
+They are independent of physical and credited time. An account mutation
+uses its exact row revision, so concurrent commands cannot reserve the same
+capacity. A tracked leave request reserves first and publishes the exception
+second. Unique reserved exception IDs cannot be created by ordinary
+exceptions.record. Missing exception rows retain reservations until exact
+command recovery; terminal exception state releases capacity. Approval
+requires no second debit. Grant adjustments/carry-forward cannot consume
+already reserved capacity. Expiry and accrual are effective-dated;
+the host supplies the entitlement amounts, units and legal policy.
+Account history and exception history retain the evidence without adding
+a balance lookup to ordinary time calculations.
+
 ## Mutations and review
 
 Every command has an actor (optionally bound once) and idempotency key. Updates require the exact revision. Related changes use one ordered command plan. Optimistic stores save it and resume a persisted prefix after interruption; optional atomic stores publish the command, its history and completed receipt together. Neither requires a cross-command snapshot. Raw events are immutable; actual-work corrections create revisions with reasons. Reusing a command key with changed input is an error.
@@ -135,3 +165,9 @@ Additional valuation references:
 
 The typed rules implement the documented bounded subset; they do not claim
 full product parity or legal compliance.
+
+- [Frappe HR leave allocation](https://docs.frappe.io/hr/leave-allocation),
+  [carry-forward and expiry](https://docs.frappe.io/hr/leave-management/help-articles/how-do-i-set-up-carry-forward-and-expiry-of-unused-leave),
+  and [leave ledger](https://docs.frappe.io/hr/leave-ledger-report): dated
+  grants, earned allocations, reservations/consumption and expiry informed
+  the separate entitlement domain.

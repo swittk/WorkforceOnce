@@ -65,7 +65,7 @@ function validateCodes(codes: readonly string[], name: string): Set<string> {
   if (!result.size) fail(name + ' must select at least one code.');
   return result;
 }
-function compileSelection(input: readonly TimeSelection[] | undefined): CompiledSelection {
+export function compileSelection(input: readonly TimeSelection[] | undefined): CompiledSelection {
   if (input === undefined) return WORK_SELECTION;
   let allMask = 0,
     mask = 0;

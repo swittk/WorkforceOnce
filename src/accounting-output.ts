@@ -21,6 +21,7 @@ export type MutableSummary = { -readonly [K in keyof WorkSummary]: WorkSummary[K
   attendedDutiesByActivity: Record<string, number>;
   overtimeByCategory: Partial<Record<TimeCategory, number>>;
   overtimeByTier: Record<string, number>;
+  byDerivedCode?: Record<string, number>;
 };
 export function emptySummary(group: FactGroup): MutableSummary {
   return {

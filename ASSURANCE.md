@@ -11,6 +11,9 @@ Run npm run check to type-check, build and execute the test corpus. It includes:
   minute-resolution oracles for physical union, daily-first thresholds and 120 combinations of advanced valuation.
 - Count-only-first and chronological ordering, selected categories and codes, planned
   thresholds, designated overtime, tier splits, longer calendar periods and review freshness.
+- Cumulative derived labels and upstream period context, physical planned/actual
+  constraint checks including split-duty identity reads, dated entitlement
+  reservations, concurrent capacity and optimistic interruption recovery.
 - Interval algebra, overnight work, recurrence anchors, local calendar boundaries,
   daylight-saving gaps/folds and non-hour transitions.
 - Scoped storage selectors, pagination, record revision conflicts, interrupted

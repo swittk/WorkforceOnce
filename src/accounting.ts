@@ -27,6 +27,7 @@ import { intersectSortedIntervals, overlap, TimeSweep } from './accounting-sweep
 import type { TimeSpan, ActiveSpans } from './accounting-sweep.js';
 import { personSummaryFromEngagement, summarizePerson } from './person-accounting.js';
 import { OvertimeCounter, SliceTreatment } from './accounting-valuation.js';
+import { DerivedCounter } from './derived-time.js';
 import { categories, WORK } from './overtime-policy.js';
 import {
   addPhysicalQuantity,
@@ -152,6 +153,7 @@ function calculateGroup(
   const valuation = new OvertimeCounter(calendar, slice);
   valuation.prepare(calendar, slice);
   const treatment = new SliceTreatment();
+  const derived = calendar.derivedCount ? new DerivedCounter(calendar.derivedCount) : undefined;
   let weeklyTargetMinutes: number | undefined;
   let consistentWeeklyTarget = true;
   for (const value of group.arrangements) {
@@ -186,6 +188,46 @@ function calculateGroup(
   };
   // Tier splitting is needed only when detailed entries or named tiers are
   // requested. It never reruns the threshold accounting.
+  const emitDerived = (
+    from: number,
+    to: number,
+    metadata: CalendarSegment,
+    spans: ActiveSpans,
+    category: number | undefined,
+    attribution: EntryAttribution | undefined,
+    kind: WorkEntry['kind'],
+    timeClass: WorkEntry['timeClass'],
+    paid: boolean | null,
+    credited: boolean,
+    tier?: string,
+  ): void => {
+    const write = (start: number, end: number, codes?: readonly string[]) => {
+      const left = Math.max(start, clippedStart),
+        right = Math.min(end, clippedEnd);
+      if (left >= right) return;
+      if (codes?.length) {
+        const totals = (summary.byDerivedCode ??= Object.create(null) as Record<string, number>);
+        for (const code of codes) totals[code] = (totals[code] ?? 0) + right - left;
+      }
+      if (attribution) {
+        const entry = makeEntry(
+          group,
+          { startMs: left, endMs: right },
+          metadata,
+          attribution,
+          kind,
+          timeClass,
+          paid,
+          credited,
+          tier,
+        );
+        entries.push(codes?.length ? { ...entry, derivedCodes: codes } : entry);
+      }
+    };
+    if (derived && metadata.derived && category !== undefined)
+      derived.emit(from, to, metadata, spans, category, timeClass, tier, write);
+    else write(from, to);
+  };
   const emitOvertime = (
     from: number,
     to: number,
@@ -197,10 +239,13 @@ function calculateGroup(
     credited: boolean,
     tiers: readonly { readonly code: string; readonly limitMs: number }[] | undefined,
     before: number,
+    spans: ActiveSpans,
+    category: number | undefined,
     tierCode?: string,
   ): void => {
-    if (from >= to || from >= clippedEnd || to <= clippedStart) return;
-    if (!attribution && !tiers && tierCode === undefined) return;
+    const tag = derived && metadata.derived && category !== undefined;
+    if (from >= to || (!tag && (from >= clippedEnd || to <= clippedStart))) return;
+    if (!tag && !attribution && !tiers && tierCode === undefined) return;
     let cursor = from,
       index = 0;
     while (cursor < to) {
@@ -214,24 +259,36 @@ function calculateGroup(
       }
       const left = Math.max(cursor, clippedStart),
         right = Math.min(stop, clippedEnd);
-      if (left < right) {
-        if (code !== undefined)
-          summary.overtimeByTier[code] = (summary.overtimeByTier[code] ?? 0) + right - left;
-        if (attribution)
-          entries.push(
-            makeEntry(
-              group,
-              { startMs: left, endMs: right },
-              metadata,
-              attribution,
-              kind,
-              timeClass,
-              paid,
-              credited,
-              code,
-            ),
-          );
-      }
+      if (left < right && code !== undefined)
+        summary.overtimeByTier[code] = (summary.overtimeByTier[code] ?? 0) + right - left;
+      if (tag)
+        emitDerived(
+          cursor,
+          stop,
+          metadata,
+          spans,
+          category,
+          attribution,
+          kind,
+          timeClass,
+          paid,
+          credited,
+          code,
+        );
+      else if (left < right && attribution)
+        entries.push(
+          makeEntry(
+            group,
+            { startMs: left, endMs: right },
+            metadata,
+            attribution,
+            kind,
+            timeClass,
+            paid,
+            credited,
+            code,
+          ),
+        );
       before += stop - cursor;
       cursor = stop;
     }
@@ -250,7 +307,8 @@ function calculateGroup(
     const valued =
       category !== undefined && rules !== undefined && (rules.mask & (1 << category)) !== 0;
     if (valued) valuation.allocate(slice, metadata, category!, spans);
-    if (!duration) return;
+    const tag = derived && metadata.derived && category !== undefined;
+    if (!duration && !tag) return;
     const regularEnd = valued ? valuation.regularEnd : slice.endMs;
     const ordinaryEnd = valued ? valuation.ordinaryEnd : slice.endMs;
     const designated = valued && valuation.designated;
@@ -262,8 +320,8 @@ function calculateGroup(
       ordinaryEnd === slice.endMs
         ? duration
         : Math.max(0, Math.min(ordinaryEnd, clippedEnd) - clippedStart);
-    const attribution = includeEntries ? entryAttribution(metadata, spans) : undefined;
-    if (kind === 'work') {
+    const attribution = includeEntries && duration ? entryAttribution(metadata, spans) : undefined;
+    if (duration && kind === 'work') {
       summary.workedMs += duration;
       summary.creditedMs += duration;
       if (metadata.dayKind !== null) summary.byDayKind[metadata.dayKind] += duration;
@@ -271,8 +329,22 @@ function calculateGroup(
       else summary.unclassifiedMs += regular;
       if (attribution) addDimensions(summary, attribution, duration);
       else addWorkAttribution(summary, metadata, spans, duration);
-    } else addPhysicalQuantity(summary, kind, duration, credited ? duration : 0, paid);
-    if (attribution && regular > 0)
+    } else if (duration && kind !== 'work')
+      addPhysicalQuantity(summary, kind, duration, credited ? duration : 0, paid);
+    if (tag)
+      emitDerived(
+        slice.startMs,
+        regularEnd,
+        metadata,
+        spans,
+        category,
+        attribution,
+        kind,
+        kind === 'work' ? (metadata.policy ? 'regular' : 'unclassified') : null,
+        paid,
+        credited,
+      );
+    else if (attribution && regular > 0)
       entries.push(
         makeEntry(
           group,
@@ -286,15 +358,16 @@ function calculateGroup(
         ),
       );
     const overtime = duration - regular;
-    if (overtime === 0) return;
+    if (overtime === 0 && !tag) return;
+    if (tag && regularEnd === slice.endMs) return;
     // The same partition supplies the summary and detailed outputs.
-    if (category !== WORK) {
+    if (overtime > 0 && category !== WORK) {
       const name = categories[category!]!;
       summary.overtimeByCategory[name] = (summary.overtimeByCategory[name] ?? 0) + overtime;
     }
     if (designated) {
       summary.designatedOvertimeMs += overtime;
-      if (attribution || rules?.designatedTier !== undefined)
+      if (tag || attribution || rules?.designatedTier !== undefined)
         emitOvertime(
           slice.startMs,
           slice.endMs,
@@ -306,12 +379,14 @@ function calculateGroup(
           credited,
           undefined,
           0,
+          spans,
+          category,
           rules?.designatedTier,
         );
     } else {
       summary.periodOvertimeMs += ordinary - regular;
       summary.dailyOvertimeMs += duration - ordinary;
-      if (attribution || rules?.period?.tiers)
+      if (tag || attribution || rules?.period?.tiers)
         emitOvertime(
           regularEnd,
           ordinaryEnd,
@@ -323,8 +398,10 @@ function calculateGroup(
           credited,
           rules?.period?.tiers,
           valuation.periodTierBefore,
+          spans,
+          category,
         );
-      if (attribution || rules?.daily?.tiers)
+      if (tag || attribution || rules?.daily?.tiers)
         emitOvertime(
           ordinaryEnd,
           slice.endMs,
@@ -336,6 +413,8 @@ function calculateGroup(
           credited,
           rules?.daily?.tiers,
           valuation.dailyTierBefore,
+          spans,
+          category,
         );
     }
   };

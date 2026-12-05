@@ -123,6 +123,22 @@ export type TimeClass =
   | 'designated-overtime'
   | 'unclassified';
 
+/** Additional classification of already reconciled time. No cascading rules or monetary rates. */
+export interface DerivedTimeCode {
+  readonly code: string;
+  readonly select: {
+    /** 'overtime' selects all three allocated overtime classes; omit for any reconciled category. */
+    readonly timeClass?: TimeClass | 'overtime';
+    readonly categories?: readonly TimeSelection[];
+    readonly dayKinds?: readonly DayKind[];
+    readonly overtimeTiers?: readonly string[];
+  };
+  /** Tag the selected time after this cumulative threshold; defaults to zero. */
+  readonly afterMinutes?: number;
+  /** Counting bucket; defaults to a local day. */
+  readonly period?: OvertimePeriod | { readonly kind: 'day' };
+}
+
 /** Time quantities and overtime rules; no monetary rates or statutory defaults. */
 export interface WorkTimePolicy extends Entity {
   /** Optional local-day overtime calculation. */
@@ -131,6 +147,8 @@ export interface WorkTimePolicy extends Entity {
   readonly periodOvertime?: PeriodOvertimeRule;
   /** Explicitly designated actual work, allocated before threshold calculations. */
   readonly designatedOvertime?: DesignatedOvertime;
+  /** Independent, additive labels on classified quantities. */
+  readonly derivedTimeCodes?: readonly DerivedTimeCode[];
   /** Calendar-week start: Sunday=0 through Saturday=6. Ignored for monthly or anchored blocks. */
   readonly weekStartsOn: number;
   /** Include undisputed paid breaks in credited time; defaults true on creation. Does not affect overtime. */
@@ -270,6 +288,8 @@ export interface WorkException extends Entity {
         readonly timeZone: string;
       };
   readonly state: 'requested' | 'approved' | 'rejected' | 'cancelled';
+  /** Reserved entitlement quantity, created exclusively by leaveBalances.request. */
+  readonly leaveBalance?: { readonly accountId: string; readonly quantity: number };
 }
 /**
  * A calculation discrepancy: warning is advisory; blocking requires resolution or a reasoned
@@ -301,6 +321,8 @@ export interface WorkEntry extends Interval {
   readonly timeClass: TimeClass | null;
   /** Configured overtime quantity label, not a pay rate. */
   readonly overtimeTier?: string;
+  /** Calculated labels, separate from authored and clock-window codes. */
+  readonly derivedCodes?: readonly string[];
   readonly quantityMs: number;
   readonly creditedMs: number;
   readonly dayKind: DayKind | null;
@@ -350,6 +372,8 @@ export interface WorkSummary {
   readonly overtimeByCategory: Readonly<Partial<Record<TimeCategory, number>>>;
   /** Allocated overtime in configured named tiers; unlabeled overtime has no tier. */
   readonly overtimeByTier: Readonly<Record<string, number>>;
+  /** Optional independently tagged elapsed quantities. Different tags can overlap. */
+  readonly byDerivedCode?: Readonly<Record<string, number>>;
   /** Observed break time, excluding simultaneous active work. */
   readonly breakMs: number;
   /** Observed break time with unambiguous paid status. */
@@ -466,6 +490,34 @@ export interface WorkReview extends Entity {
   readonly acknowledgement?: { readonly reason: string; readonly inputKey: string };
   readonly reopenReason?: string;
 }
+/** Entitlement unit is explicit; a day is never assumed to be eight hours. */
+export type LeaveUnit = 'days' | 'minutes';
+export interface LeaveGrant {
+  readonly id: string;
+  readonly quantity: number;
+  readonly availableFrom: LocalDate;
+  /** Exclusive last-use date; omit for a grant that does not expire. */
+  readonly expiresOn?: LocalDate;
+  readonly carriedFrom?: string;
+}
+export interface LeaveReservation {
+  readonly exceptionId: string;
+  readonly quantity: number;
+  readonly startDate: LocalDate;
+  readonly endDate: LocalDate;
+  readonly allocations: readonly { readonly grantId: string; readonly quantity: number }[];
+}
+/** One revision-checked leave bucket. Grant and reservation history share the
+ * ordinary entity revision/audit contract; exception state determines usage. */
+export interface LeaveAccount extends Entity {
+  readonly personId: string;
+  readonly engagementId: string;
+  readonly code: string;
+  readonly unit: LeaveUnit;
+  readonly timeZone: string;
+  readonly grants: readonly LeaveGrant[];
+  readonly reservations: readonly LeaveReservation[];
+}
 export interface Tables {
   activities: WorkActivityDefinition;
   calendars: WorkCalendar;
@@ -477,9 +529,10 @@ export interface Tables {
   records: WorkRecord;
   exceptions: WorkException;
   reviews: WorkReview;
+  leaveAccounts: LeaveAccount;
 }
 export type Table = keyof Tables;
-export type FactTable = Exclude<Table, 'reviews'>;
+export type FactTable = Exclude<Table, 'reviews' | 'leaveAccounts'>;
 export type Data<T extends Entity> = Omit<T, keyof Entity>;
 export type CreateInput<T extends Entity> = Data<T> & { readonly id: string };
 /** Stable mutation identity and optional actor; retry with the same command ID and unchanged input. */

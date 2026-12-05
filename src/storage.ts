@@ -15,6 +15,10 @@ export interface StoreQuery {
   readonly patternId?: string;
   /** Records referencing any selected raw event; empty selection matches none. */
   readonly eventIds?: readonly string[];
+  /** Explicit logical duty identities on assignments or records. */
+  readonly dutyIds?: readonly string[];
+  /** Linked assignment identities on actual attendance. */
+  readonly assignmentIds?: readonly string[];
   readonly rosterDateRange?: { readonly startDate: string; readonly endDate: string };
   readonly limit?: number;
   readonly afterId?: string;

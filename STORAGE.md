@@ -23,7 +23,7 @@ Concurrent writes can affect later pages; a fresh calculation can detect
 changed relevant inputs. Do not promise a database snapshot.
 
 Index scope, identity, person/engagement, interval boundaries, roster date,
-activity, location, state, source, raw event, occurrence and history lookups.
+activity, location, state, source, raw event, logical duty, linked assignment, occurrence and history lookups.
 Use actual indexed selectors, not a scan through opaque values. The reference
 memory adapter is for tests and small embedded workloads.
 
@@ -61,6 +61,16 @@ Unrelated work can continue while a command is pending.
 Reviews retain their exact observed entries and input references. A concurrent
 fact change can make the result stale as soon as it is saved; freshness is
 computed against current relevant facts. Approval is not a scope lock.
+
+Tracked leave accounts add one entity type. They use the ordinary
+record-revision/history contract, not a second financial store. Each
+leave request publishes its capacity reservation revision before its
+uniquely identified exception. Concurrent requests must not both succeed
+against one account revision. Missing linked exceptions are conservatively
+reserved until exact command resumption; terminal exception states release
+the capacity logically without a second cross-row debit. Store selectors
+dutyIds and assignmentIds support bounded complete-duty constraint reads
+on their respective scalar fields.
 
 ## Optional atomic commands
 

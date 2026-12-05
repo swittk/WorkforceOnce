@@ -404,6 +404,198 @@ inside a counting period produces a blocking period-policy-conflict issue.
 The calculation retains provisional quantities; resolve the transition
 before using them as a reviewed contractual result.
 
+## Derived time labels
+
+A policy may define independent derivedTimeCodes. A rule selects already
+classified time using select.timeClass (a specific class, 'overtime' for
+all allocated overtime, or omitted for any reconciled category), optional
+categories (the same typed category/code selectors as overtime), dayKinds,
+and overtimeTiers. Multiple conditions are ANDed. Category selections
+are ORed. Authored/clock-window codes can be selected; derived labels never
+feed back into another rule.
+
+```ts
+derivedTimeCodes: [
+  {
+    code: 'after-six-ot-hours',
+    select: { timeClass: 'overtime' },
+    afterMinutes: 360,
+    period: { kind: 'week' },
+  },
+  {
+    code: 'holiday-ot',
+    select: { timeClass: 'overtime', dayKinds: ['holiday'] },
+  },
+];
+```
+
+The optional threshold defaults to zero, and the optional period defaults
+to a local day. Week, month and anchored fixed-weeks use the same boundary
+semantics as overtime. Only selected time advances the label counter.
+For positive thresholds, tag the portion strictly beyond the cumulative
+threshold. Labels may overlap each other, but never increase workedMs,
+creditedMs or overtimeMs. The engine uses its reconciled winning time category
+(active work, approved exception, agreed break, standby) to avoid double
+tagging simultaneous physical views. The byDerivedCode map and each
+entry's derivedCodes are present only when labels are emitted.
+
+Positive cumulative thresholds load the full label bucket and the
+underlying overtime counting periods needed to classify it. Changes to
+earlier relevant evidence stale a review. Incompatible cumulative tag
+rules, zones or calendars inside a counting bucket produce a blocking
+derived-policy-conflict. Derived labels are not tier replacement or monetary
+multipliers; the host can choose how different labels affect compensation.
+
+## Check work and rest constraints
+
+```ts
+const checked = await workforce.constraints.check({
+  personIds,
+  startMs,
+  endMs,
+  source: 'planned',
+  rules: {
+    minimumRestMinutes: 660,
+    maximumDailyWorkMinutes: 720,
+    maximumPeriodWork: { minutes: 2400, period: { kind: 'week' } },
+    maximumConsecutiveWorkDays: 6,
+    minimumBreak: { afterWorkMinutes: 360, breakMinutes: 30 },
+  },
+});
+```
+
+All rules are optional. Use source: 'actual' for current closed attendance.
+Planned checks include published and draft assignments unless includeDrafts
+is false. Cancelled plans and voided attendance do not count. Time zone
+defaults to the facade default, then UTC. The default scope is person,
+unioning selected engagements; use scope: 'engagement' to check separately.
+Standby is excluded unless rules.includeStandby is true.
+
+| Rule                       | Semantics                                                                                                                                                                                                          |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| minimumRestMinutes         | Gap before a distinct duty in the report, using complete presence intervals. Overlap merges; adjacent distinct duties have zero rest. Adjacent segments of the same logical duty do not require rest between them. |
+| maximumDailyWorkMinutes    | Unioned active time after breaks in a complete local day                                                                                                                                                           |
+| maximumPeriodWork          | Unioned work in a local week, calendar month or anchored whole-week block                                                                                                                                          |
+| maximumConsecutiveWorkDays | Local physical dates with positive selected work; preceding context detects a violation. observedDays is a known lower bound if the streak starts before the lookback.                                             |
+| minimumBreak               | Work accumulates within the full envelopes of report-overlapping logical duties; a gap at least breakMinutes resets the counter. Short gaps do not reset it. Other simultaneous work can fill the gap.             |
+
+Minimum-break checks fetch all related segments via indexed dutyIds or
+assignmentIds, plus physical coverage over the full target duty envelopes.
+The evaluator emits only violating work intervals intersecting the report;
+maximum-hour issues refer to complete relevant buckets. An open actual
+record yields an incomplete-constraint-attendance issue and complete: false,
+including when the open evidence is outside the report but in required
+context. Results contain issue code, interval, observed/limit quantity when
+applicable and checked input revisions.
+
+The pure checkWorkConstraints accepts the same query with explicit timeZone,
+context and the selected assignment or record facts. Use
+requiredConstraintContext for the base fetch envelope; minimum-break checks
+also require the full target logical-duty segments and their complete
+overlapping work coverage. The facade handles those reads. Both paths use
+the existing exact interval/date algebra, not a second time-accounting engine.
+
+These are read-only checks. The host decides whether to block, warn,
+request a correction or record an exception before publication. A result
+is based on observed current records, not a locked roster snapshot, and is
+not automatically part of time.reviews approval.
+
+## Leave entitlements and balances
+
+Ordinary leave/absence uses exceptions.record as before. When a leave
+type has an allocation or entitlement, create an account for that person,
+engagement and reason code. Use days or minutes explicitly; fractional days
+support up to six decimal places, minutes are millisecond-exact. A host
+chooses the charge according to its policy; a day is not implicitly eight
+hours and a date-based exception's credited work is not the balance debit.
+
+```ts
+const account = await workforce.leaveBalances.create({
+  commandId: 'annual-account',
+  id: 'staff-annual',
+  personId: 'staff',
+  code: 'annual-leave',
+  unit: 'days',
+  timeZone: 'Asia/Bangkok',
+});
+const granted = await workforce.leaveBalances.grant({
+  commandId: 'annual-grant',
+  id: account.id,
+  expectedRevision: account.revision,
+  grant: {
+    id: '2027',
+    quantity: 15,
+    availableFrom: '2027-01-01',
+    expiresOn: '2028-01-01',
+  },
+  reason: 'Annual entitlement',
+});
+const { account: reserved, exception } = await workforce.leaveBalances.request({
+  commandId: 'leave-request',
+  accountId: granted.id,
+  expectedRevision: granted.revision,
+  requestId: 'holiday-1',
+  quantity: 1.5,
+  paid: true,
+  period: { kind: 'dates', startDate: '2027-02-01', endDate: '2027-02-03' },
+});
+await workforce.exceptions.approve({
+  commandId: 'leave-approve',
+  id: exception.id,
+  expectedRevision: exception.revision,
+  reason: 'Approved',
+});
+const balance = await workforce.leaveBalances.balance({
+  id: reserved.id,
+  date: '2027-02-01',
+});
+```
+
+Here availableQuantity is 13.5 days and approvedQuantity is 1.5. Approval
+does not debit again. Cancellation or rejection releases the reservation
+through the same normal exception lifecycle.
+
+| Method           | Purpose                                                                                      |
+| ---------------- | -------------------------------------------------------------------------------------------- |
+| create           | Create an explicit account/bucket, with a stable ID and resolved owner/zone                  |
+| grant            | Add one dated entitlement lot                                                                |
+| accrue           | Materialize a bounded weekly/monthly schedule of explicit per-occurrence grants              |
+| adjust           | Replace a grant amount with an audited reason, never below existing active reservations      |
+| carryForward     | Transfer unused quantity from an expiring grant into a new dated grant, with an optional cap |
+| request          | Reserve the quantity and publish a requested (or explicitly approved) normal leave exception |
+| balance          | Project the current grant and reservation state as of a use date                             |
+| get/find/history | Read the account and retained revisions                                                      |
+
+Expiry is exclusive. Grants are eligible only if valid throughout the
+requested leave dates in the account time zone; split a request that spans
+different entitlement validity windows. Earliest-expiring eligible lots
+are used first. Future grants may fund future leave, not earlier leave.
+Weekly/monthly accrual uses stable schedule/date identities, with monthly
+anchors clamped to the last valid date. Dates gate availability; no
+scheduler is required. Carry-forward moves quantity within one account
+revision, so it cannot create duplicate entitlement. It begins at or after
+the source expiry; unused expired quantity is not automatically carried.
+The library does not choose statutory amounts, joining-date proration,
+attendance-earned formulas or encashment rates.
+
+Balance returns per-lot validity and remaining quantity, the sum of currently
+valid unallocated grants, future/expired unallocated quantities and totals
+for all current requested/approved reservations. A balance date is a
+current-state projection, not historical replay. Account history and
+exception history retain the actual recorded changes. Keep one account per
+intended entitlement bucket; the caller chooses which account funds leave.
+
+The account revision is the capacity contention boundary. Under optimistic
+storage the request reserves capacity first and creates its uniquely named
+exception second. A missing exception after interruption still consumes
+reserved capacity (pendingPublicationQuantity). Retry the original command;
+never release that reservation just because the exception is not visible.
+A terminal rejected/cancelled exception cannot be re-approved, so its
+capacity is safely reusable. An approved exception still consumes the
+original authored charge even if physical schedules change later; this
+keeps entitlements distinct from credited work. Use cancellation and a
+new request to correct a tracked leave charge or date range.
+
 ## Person-level physical quantities
 
 time.calculate returns both summaries (one per person/engagement) and
@@ -437,7 +629,7 @@ bulk reviews retain only their selected engagement's person quantities.
 
 Find accepts IDs, person IDs, engagement IDs, activity IDs, location IDs,
 states, an optional start/end overlap interval, source or batched sources,
-pattern ID, roster-date range, limit and cursor. It returns items and nextCursor.
+pattern ID, logical duty IDs, linked assignment IDs, roster-date range, limit and cursor. It returns items and nextCursor.
 Pages read current records, not a locked scope snapshot.
 
 WorkforceError has a stable code, including REVISION_CONFLICT, WRITE_INTERRUPTED,

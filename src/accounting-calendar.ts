@@ -15,6 +15,7 @@ import type { FactGroup } from './accounting-context.js';
 import { overlap } from './accounting-sweep.js';
 import type { AccountingDates } from './accounting-dates.js';
 import { compileOvertime, periodRuleKey, type CompiledOvertime } from './overtime-policy.js';
+import { compileDerived, type CompiledDerived, type DerivedBucket } from './derived-time.js';
 
 export interface CalendarSegment extends Interval {
   readonly arrangementIndex?: number;
@@ -27,12 +28,14 @@ export interface CalendarSegment extends Interval {
   readonly dayIndex: number;
   readonly periodIndex: number;
   readonly overtime?: CompiledOvertime;
+  readonly derived?: readonly DerivedBucket[];
 }
 export interface PreparedCalendar {
   readonly segments: readonly CalendarSegment[];
   readonly cuts: readonly number[];
   readonly dayCount: number;
   readonly periodCount: number;
+  readonly derivedCount: number;
   readonly plannedDaily: boolean;
   readonly plannedPeriod: boolean;
   readonly countOnlyDailyFirst: boolean;
@@ -60,6 +63,7 @@ export class CalendarIndex {
   private readonly cuts = new Map<string, readonly number[]>();
   private readonly compiled = new Map<string, CompiledOvertime>();
   private readonly periodKeys = new Map<string, string>();
+  private readonly derivedRules = new Map<string, readonly CompiledDerived[]>();
   private readonly checkedCalendars = new Set<string>();
 
   constructor(
@@ -134,6 +138,7 @@ export class CalendarIndex {
       }
       const compiled = compileOvertime(policy);
       this.compiled.set(policy.id, compiled);
+      if (policy.derivedTimeCodes?.length) this.derivedRules.set(policy.id, compileDerived(policy));
       const periodKey = periodRuleKey(policy, compiled.period);
       if (periodKey !== undefined) this.periodKeys.set(policy.id, periodKey);
     }
@@ -155,6 +160,9 @@ export class CalendarIndex {
 
   overtime(policy: WorkTimePolicy | undefined): CompiledOvertime | undefined {
     return policy && this.compiled.get(policy.id);
+  }
+  derived(policy: WorkTimePolicy): readonly CompiledDerived[] | undefined {
+    return this.derivedRules.get(policy.id);
   }
   periodKey(policy: WorkTimePolicy): string {
     return this.periodKeys.get(policy.id)!;
@@ -252,6 +260,7 @@ function buildCalendar(
   const segments: CalendarSegment[] = [];
   const dayIndices = new Map<string, number>();
   const periodIndices = new Map<string, number>();
+  const derivedIndices = new Map<string, number>();
   let plannedDaily = false,
     plannedPeriod = false,
     countOnlyDailyFirst = false,
@@ -333,6 +342,27 @@ function buildCalendar(
             ]),
           )
         : -1;
+    let derived: DerivedBucket[] | undefined;
+    if (arrangement && policy) {
+      const rules = index.derived(policy);
+      if (rules) {
+        derived = [];
+        for (const rule of rules) {
+          const period = rule.source.period;
+          const bucket =
+            period && period.kind !== 'day'
+              ? index.dates.periodDates(localDate, policy.weekStartsOn, period).start
+              : localDate;
+          derived.push({
+            rule,
+            index: ordinal(
+              derivedIndices,
+              JSON.stringify([arrangement.timeZone, rule.key, bucket]),
+            ),
+          });
+        }
+      }
+    }
     const segment: CalendarSegment = {
       startMs,
       endMs,
@@ -345,6 +375,7 @@ function buildCalendar(
       dayIndex: ordinal(dayIndices, JSON.stringify([arrangement?.timeZone ?? 'UTC', localDate])),
       periodIndex,
       overtime,
+      ...(derived ? { derived } : {}),
     };
     segments.push(segment);
   }
@@ -356,6 +387,7 @@ function buildCalendar(
     cuts,
     dayCount: dayIndices.size,
     periodCount: periodIndices.size,
+    derivedCount: derivedIndices.size,
     plannedDaily,
     plannedPeriod,
     countOnlyDailyFirst,

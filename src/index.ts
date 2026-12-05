@@ -1,3 +1,19 @@
+export type {
+  LeaveBalanceInput,
+  LeaveBalance,
+  LeaveLotBalance,
+  TrackedLeavePeriod,
+  LeaveBalanceResource,
+} from './leave-balances.js';
+export {
+  checkWorkConstraints,
+  requiredConstraintContext,
+  type ConstraintQuery,
+  type WorkConstraints,
+  type ConstraintResult,
+  type ConstraintViolation,
+  type ConstraintResource,
+} from './constraints.js';
 export type * from './model.js';
 export type * from './storage.js';
 export { executeCommand } from './commands.js';
@@ -64,6 +80,8 @@ import { exceptionResource, type ExceptionResource } from './exceptions.js';
 import { timeResource, type TimeResource } from './calculations.js';
 import { reviewResource, type ReviewResource } from './reviews.js';
 import { queryResource, type QueryResource } from './query.js';
+import { constraintResource, type ConstraintResource } from './constraints.js';
+import { leaveBalanceResource, type LeaveBalanceResource } from './leave-balances.js';
 /** The application-facing API: plan work, record what happened, calculate and review.
  * All resources share one tenant, actor configuration and storage adapter.
  */
@@ -95,6 +113,10 @@ export interface Workforce {
    * accounting evidence.
    */
   query: QueryResource;
+  /** Read-only validation of planned or observed work and rest against explicit rules. */
+  constraints: ConstraintResource;
+  /** Optional dated leave entitlements, accrual, reservation and balances. */
+  leaveBalances: LeaveBalanceResource;
 }
 
 /**
@@ -128,5 +150,7 @@ export function createWorkforce(options: WorkforceOptions): Workforce {
     time: timeResource(runner),
     reviews: reviewResource(runner),
     query: queryResource(runner),
+    constraints: constraintResource(runner),
+    leaveBalances: leaveBalanceResource(runner),
   };
 }

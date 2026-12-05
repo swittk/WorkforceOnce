@@ -4,10 +4,11 @@ import { readers, insert, type ReadResource } from './resources.js';
 import { dataOf, type Runner } from './session.js';
 import { assertText } from './validation.js';
 import { resolveSubject } from './subject.js';
+import { LEAVE_PREFIX } from './leave-ledger.js';
 /** Explicit leave or absence, either an exact interval or an exclusive local-date range. */
 export type ExceptionInput = Omit<
   CreateInput<WorkException>,
-  'state' | 'engagementId' | 'period' | 'code'
+  'state' | 'engagementId' | 'period' | 'code' | 'leaveBalance'
 > & {
   readonly engagementId?: string;
   readonly code?: string;
@@ -59,6 +60,11 @@ export function exceptionResource(runner: Runner) {
     record(input: CommandContext & ExceptionInput) {
       const { commandId, actorId, ...value } = input;
       return runner.run('exceptions.record', input, async (session) => {
+        if (value.id.startsWith(LEAVE_PREFIX))
+          throw new WorkforceError(
+            'INVALID_RECORD',
+            'Tracked leave must be created through leaveBalances.request.',
+          );
         const period = value.period;
         const owner = await resolveSubject(
           session,

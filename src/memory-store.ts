@@ -27,6 +27,8 @@ interface TableState {
   eventOwners: Map<string, string>;
   occurrences: Map<string, string>;
   patterns: Map<string, Set<string>>;
+  duties: Map<string, Set<string>>;
+  assignments: Map<string, Set<string>>;
   history: Map<string, HistoricalRevision[]>;
 }
 interface ScopeState {
@@ -47,6 +49,10 @@ function addIndex(map: Map<string, Set<string>>, key: string, id: string): void 
   set.add(id);
 }
 function removeIndices(table: TableState, value: Value): void {
+  if ('dutyId' in value && value.dutyId !== undefined)
+    table.duties.get(value.dutyId)?.delete(value.id);
+  if ('assignmentId' in value && value.assignmentId !== undefined)
+    table.assignments.get(value.assignmentId)?.delete(value.id);
   if ('personId' in value) table.people.get(value.personId)?.delete(value.id);
   if ('activityId' in value && value.activityId !== undefined)
     table.activities.get(value.activityId)?.delete(value.id);
@@ -62,6 +68,10 @@ function removeIndices(table: TableState, value: Value): void {
     table.patterns.get(value.patternId)?.delete(value.id);
 }
 function addIndices(table: TableState, value: Value): void {
+  if ('dutyId' in value && value.dutyId !== undefined)
+    addIndex(table.duties, value.dutyId, value.id);
+  if ('assignmentId' in value && value.assignmentId !== undefined)
+    addIndex(table.assignments, value.assignmentId, value.id);
   if ('personId' in value) addIndex(table.people, value.personId, value.id);
   if ('activityId' in value && value.activityId !== undefined)
     addIndex(table.activities, value.activityId, value.id);
@@ -201,6 +211,8 @@ export function createMemoryStore(
         eventOwners: new Map(),
         occurrences: new Map(),
         patterns: new Map(),
+        duties: new Map(),
+        assignments: new Map(),
         history: new Map(),
       };
       scope.tables.set(name, table);
@@ -236,6 +248,12 @@ export function createMemoryStore(
             const id = table.eventOwners.get(eventId);
             if (id !== undefined) selected.add(id);
           }
+          ids = selected;
+        } else if (selector.duties || selector.assignments) {
+          const keys = selector.duties ?? selector.assignments!;
+          const index = selector.duties ? table.duties : table.assignments;
+          const selected = new Set<string>();
+          for (const key of keys) for (const id of index.get(key) ?? []) selected.add(id);
           ids = selected;
         } else if (selector.people) {
           const selected = new Set<string>();

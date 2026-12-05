@@ -149,6 +149,32 @@ entries and category/tier totals for host valuation. All relevant counting
 period evidence, including later plans or count-only leave, can change a
 partial report and its freshness. See [API.md](API.md#configure-overtime).
 
+## Optional derived labels, work checks and leave balances
+
+DerivedTimeCodes label already reconciled primary fragments. For cumulative
+weekly overtime tags, select timeClass: 'overtime' and set afterMinutes plus
+period. Optional category/code, tier and day-kind filters select specific
+quantities. Read byDerivedCode or entry.derivedCodes; do not add labels to
+workedMs or overtimeMs. Tags never cascade, and the library loads relevant
+upstream counting periods.
+
+Use workforce.constraints.check with source planned or actual and explicit
+rules for rest gaps, daily/period limits, consecutive days and required
+breaks. Planned checks include drafts by default, actual checks report
+unfinished attendance. Default person scope unions selected engagements.
+Set includeStandby only when the policy counts it. A constraint check is a
+read-only observation, not a transactional publication gate.
+
+If a leave type has entitlement, create one leaveBalances account for the
+intended bucket, grant or accrue explicit dated quantities, then use
+leaveBalances.request to reserve and create the linked exception. Do not
+debit separately on approval. Use exceptions.approve/reject/cancel and
+leaveBalances.balance. Never fabricate a day-to-hours conversion; charge
+the chosen unit explicitly. A missing linked exception can mean an
+interrupted optimistic command: capacity stays reserved, retry exactly.
+Use ordinary exceptions.record for leave with no entitlement balance.
+See API.md for the supported date coverage, expiry and carry-forward rules.
+
 ## Reports and review
 
 Use one composed query when the screen needs multiple views:

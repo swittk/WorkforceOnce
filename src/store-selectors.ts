@@ -17,6 +17,8 @@ export function prepareSelector(query: StoreQuery) {
   const people = query.personIds && new Set(query.personIds);
   const engagements = query.engagementIds && new Set(query.engagementIds);
   const events = query.eventIds && new Set(query.eventIds);
+  const duties = query.dutyIds && new Set(query.dutyIds);
+  const assignments = query.assignmentIds && new Set(query.assignmentIds);
   const source = query.source && sourceKey(query.source);
   const sources = query.sources === undefined ? undefined : new Set<string>();
   if (sources) for (const item of query.sources!) sources.add(sourceKey(item));
@@ -58,6 +60,15 @@ export function prepareSelector(query: StoreQuery) {
         value.rosterDate >= query.rosterDateRange.endDate)
     )
       return false;
+    if (duties && (!('dutyId' in value) || value.dutyId === undefined || !duties.has(value.dutyId)))
+      return false;
+    if (
+      assignments &&
+      (!('assignmentId' in value) ||
+        value.assignmentId === undefined ||
+        !assignments.has(value.assignmentId))
+    )
+      return false;
     if (events) {
       let found = false;
       for (const id of eventIdsOf(value))
@@ -88,5 +99,17 @@ export function prepareSelector(query: StoreQuery) {
     }
     return true;
   };
-  return { ids, people, events, source, sources, activities, locations, states, matches };
+  return {
+    ids,
+    people,
+    events,
+    duties,
+    assignments,
+    source,
+    sources,
+    activities,
+    locations,
+    states,
+    matches,
+  };
 }

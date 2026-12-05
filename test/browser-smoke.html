@@ -20,6 +20,7 @@
         if (day.endMs - day.startMs !== 23 * 3600000) throw new Error('Timezone mismatch');
         await import('../examples/basic.mjs');
         await import('../examples/valuation.mjs');
+        await import('../examples/workforce-extensions.mjs');
         document.getElementById('result').textContent = 'PASS';
       } catch (error) {
         document.getElementById('result').textContent = 'FAIL: ' + String(error);

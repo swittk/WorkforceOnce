@@ -685,6 +685,14 @@ export async function runWorkforceStoreConformance(
             tiers: [{ code: 'contract-extra', upToMinutes: 60 }, { code: 'contract-extra-rest' }],
           },
           designatedOvertime: { codes: ['manual-ot'], tierCode: 'manual' },
+          derivedTimeCodes: [
+            {
+              code: 'extra',
+              select: { timeClass: 'overtime' },
+              afterMinutes: 60,
+              period: { kind: 'week' },
+            },
+          ],
           creditPaidBreaks: false,
         });
         const arrangement = await w.arrangements.create({
@@ -794,6 +802,7 @@ export async function runWorkforceStoreConformance(
           'Active overtime combines daily and period allocations.',
         );
         equal(first.overtimeByTier['contract-extra'], HOUR, 'Named tier retained in review.');
+        equal(first.byDerivedCode?.extra, HOUR, 'Derived code retained in review.');
         equal(first.weeklyTargetMinutes, 2400, 'Weekly target is a scalar persisted value.');
         equal(first.plannedStandbyMs, 2 * HOUR, 'Planned standby quantity.');
         equal(first.standbyMs, 2 * HOUR, 'Observed standby quantity.');
@@ -839,6 +848,138 @@ export async function runWorkforceStoreConformance(
         });
         expect((await w.reviews.status(review.id)).stale, 'Changed evidence did not stale review.');
         equal(await w.reviews.get(review.id), review, 'Saved review changed on correction.');
+        // Exact duty identity reads extend a constraint check beyond the
+        // report, without scanning unrelated history.
+        const midnight = START + 16 * HOUR;
+        await w.assignments.createMany({
+          commandId: 'split-duty',
+          values: [
+            {
+              id: 'split-before',
+              personId: PERSON,
+              engagementId: arrangement.engagementId,
+              startMs: midnight - HOUR,
+              endMs: midnight - 15 * 60_000,
+              dutyId: 'split',
+              state: 'draft',
+            },
+            {
+              id: 'split-after',
+              personId: PERSON,
+              engagementId: arrangement.engagementId,
+              startMs: midnight,
+              endMs: midnight + HOUR,
+              dutyId: 'split',
+              state: 'draft',
+            },
+          ],
+        });
+        const constraint = await w.constraints.check({
+          personIds: [PERSON],
+          engagementIds: [arrangement.engagementId],
+          startMs: midnight,
+          endMs: midnight + HOUR,
+          source: 'planned',
+          rules: { minimumBreak: { afterWorkMinutes: 60, breakMinutes: 30 } },
+        });
+        expect(
+          constraint.issues.some((i) => i.code === 'minimum-break'),
+          'Split-duty constraints must use all duty segments.',
+        );
+        equal(
+          constraint.context.startMs,
+          midnight - HOUR,
+          'Constraint context extends to full target duty.',
+        );
+        equal(
+          (await w.assignments.find({ dutyIds: ['split'], personIds: [PERSON] })).items.length,
+          2,
+          'Duty identity selector.',
+        );
+        equal(
+          (await w.attendance.find({ assignmentIds: [assignment.id] })).items.length,
+          1,
+          'Linked assignment selector.',
+        );
+        const account = await w.leaveBalances.create({
+          commandId: 'account',
+          id: 'annual',
+          personId: PERSON,
+          engagementId: arrangement.engagementId,
+          code: 'annual',
+          unit: 'days',
+          timeZone: 'UTC',
+        });
+        const granted = await w.leaveBalances.grant({
+          commandId: 'grant',
+          id: account.id,
+          expectedRevision: account.revision,
+          grant: { id: 'year', quantity: 10, availableFrom: DATE },
+          reason: 'Entitlement',
+        });
+        const leave = await w.leaveBalances.request({
+          commandId: 'request',
+          accountId: account.id,
+          expectedRevision: granted.revision,
+          requestId: 'leave',
+          quantity: 2,
+          paid: true,
+          period: { kind: 'interval', startMs: START + 8 * HOUR, endMs: START + 9 * HOUR },
+        });
+        equal(await w.leaveBalances.get(account.id), leave.account, 'Leave account round trip.');
+        equal(
+          await w.exceptions.get(leave.exception.id),
+          leave.exception,
+          'Tracked exception round trip.',
+        );
+        equal(
+          (await w.leaveBalances.balance({ id: account.id, date: DATE })).availableQuantity,
+          8,
+          'Reserved balance.',
+        );
+        const approved = await w.exceptions.approve({
+          commandId: 'approve-leave',
+          id: leave.exception.id,
+          expectedRevision: leave.exception.revision,
+          reason: 'Approved',
+        });
+        equal(
+          (await w.leaveBalances.balance({ id: account.id, date: DATE })).approvedQuantity,
+          2,
+          'Approved balance.',
+        );
+        await w.exceptions.cancel({
+          commandId: 'cancel-leave',
+          id: approved.id,
+          expectedRevision: approved.revision,
+          reason: 'Cancelled',
+        });
+        equal(
+          (await w.leaveBalances.balance({ id: account.id, date: DATE })).availableQuantity,
+          10,
+          'Cancelled leave releases balance.',
+        );
+        equal(
+          (await w.leaveBalances.history(account.id)).length,
+          3,
+          'Leave account revision history.',
+        );
+        const competing = (requestId: string) =>
+          w.leaveBalances.request({
+            commandId: 'competing-' + requestId,
+            accountId: account.id,
+            expectedRevision: leave.account.revision,
+            requestId,
+            quantity: 6,
+            paid: true,
+            period: { kind: 'interval', startMs: START + 9 * HOUR, endMs: START + 10 * HOUR },
+          });
+        await oneWinner([competing('a'), competing('b')], 'REVISION_CONFLICT');
+        equal(
+          (await w.leaveBalances.balance({ id: account.id, date: DATE })).availableQuantity,
+          4,
+          'Concurrent requests cannot overdraw.',
+        );
       },
     );
 

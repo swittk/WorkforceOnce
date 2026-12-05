@@ -240,6 +240,66 @@ allocated across all eligible categories. Detailed entries retain their
 physical kind and optional overtimeTier. Overtime is a classification,
 not extra physical or credited time.
 
+## Optional workforce checks and leave entitlements
+
+Use these capabilities only when the application needs them. They do not
+require special configuration for an ordinary roster or attendance report.
+
+**Additional time classifications.** For example, tag overtime after the
+first six cumulative overtime hours in a local week, independently of daily
+overtime tiers:
+
+```ts
+derivedTimeCodes: [
+  {
+    code: 'extended-overtime',
+    select: { timeClass: 'overtime' },
+    afterMinutes: 360,
+    period: { kind: 'week' },
+  },
+];
+```
+
+Read the resulting quantities in byDerivedCode and the corresponding
+intervals' derivedCodes. This adds a label, not another worked hour or a pay
+rate. The engine loads the complete counting context automatically.
+
+**Check the roster before publishing.**
+
+```ts
+const result = await workforce.constraints.check({
+  personIds,
+  startMs,
+  endMs,
+  source: 'planned', // includes drafts; use 'actual' for recorded attendance
+  rules: {
+    minimumRestMinutes: 660,
+    maximumDailyWorkMinutes: 720,
+    maximumConsecutiveWorkDays: 6,
+    minimumBreak: { afterWorkMinutes: 360, breakMinutes: 30 },
+  },
+});
+```
+
+These are illustrative employer rules, not statutory limits. Checks default
+to the person's physical union across selected engagements. They return
+structured issues, the checked context and input revisions. The caller
+decides whether publication is permitted; this is not a transactional
+approval guard. Open attendance makes actual checks incomplete.
+
+**Track leave balances when required.** The leaveBalances resource stores
+explicit dated grants in days or minutes. Grant an annual entitlement, or
+materialize weekly/monthly accrual lots with their own effective dates.
+Reserve an explicit quantity with leaveBalances.request; the returned
+exception uses the existing approve/reject/cancel lifecycle. Approval keeps
+the reserved quantity committed and cancellation/rejection releases it.
+An untracked leave exception remains available for policies without a balance.
+
+See [API.md](API.md#leave-entitlements-and-balances) for a complete example
+and [examples/workforce-extensions.mjs](examples/workforce-extensions.mjs)
+for an executable workflow. No inferred legal entitlement, salary rate,
+or conversion of one leave day into a fixed number of working hours is built in.
+
 ## Integration and storage
 
 Use `createWorkforce({ store, scopeId, actorId, defaultTimeZone })` with your

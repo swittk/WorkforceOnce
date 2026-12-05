@@ -34,6 +34,8 @@ export interface FindInput {
   readonly states?: readonly string[];
   readonly patternId?: string;
   readonly eventIds?: readonly string[];
+  readonly dutyIds?: readonly string[];
+  readonly assignmentIds?: readonly string[];
   /** Authored local roster dates, independent of physical overlap. End date is exclusive. */
   readonly rosterDateRange?: { readonly startDate: string; readonly endDate: string };
   readonly limit?: number;
@@ -88,6 +90,8 @@ export function readers<K extends Table>(runner: Runner, table: K): ReadResource
         states: input.states,
         patternId: input.patternId,
         eventIds: input.eventIds,
+        dutyIds: input.dutyIds,
+        assignmentIds: input.assignmentIds,
         rosterDateRange: input.rosterDateRange,
         limit: input.limit,
         afterId: input.cursor,
