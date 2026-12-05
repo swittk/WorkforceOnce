@@ -939,6 +939,78 @@ export async function runWorkforceStoreConformance(
           1,
           'Linked assignment selector.',
         );
+        // Planning checks consume existing indexed facts, plus caller-owned
+        // availability, person tags and demand. No new stored entity is needed.
+        const planningLeave = await w.exceptions.record({
+          commandId: 'planning-leave',
+          id: 'planning-leave',
+          personId: PERSON,
+          engagementId: arrangement.engagementId,
+          type: 'leave',
+          paid: false,
+          state: 'approved',
+          period: { kind: 'interval', startMs: midnight + HOUR / 2, endMs: midnight + HOUR },
+        });
+        const planning = await w.constraints.checkPlanning({
+          personIds: [PERSON],
+          engagementIds: [arrangement.engagementId],
+          startMs: midnight,
+          endMs: midnight + HOUR,
+          availability: [
+            {
+              personId: PERSON,
+              unavailable: [{ startMs: midnight + HOUR / 4, endMs: midnight + HOUR / 2 }],
+            },
+          ],
+          personTags: [{ personId: PERSON, codes: ['qualified'] }],
+          staffing: [
+            {
+              id: 'coverage',
+              startMs: midnight,
+              endMs: midnight + HOUR,
+              minimumPeople: 1,
+              requiredPersonCodes: ['qualified'],
+            },
+          ],
+        });
+        equal(
+          planning.coverage[0]?.slices,
+          [
+            {
+              startMs: midnight,
+              endMs: midnight + HOUR / 4,
+              plannedPeople: 1,
+              eligiblePeople: 1,
+              missingPeople: 0,
+            },
+            {
+              startMs: midnight + HOUR / 4,
+              endMs: midnight + HOUR,
+              plannedPeople: 1,
+              eligiblePeople: 0,
+              missingPeople: 1,
+            },
+          ],
+          'Staffing coverage excludes caller unavailability and approved leave.',
+        );
+        expect(
+          planning.findings.some(
+            (f) =>
+              f.code === 'approved-exception-overlap' && f.exceptionIds.includes(planningLeave.id),
+          ),
+          'Planning reads approved exception evidence.',
+        );
+        expect(
+          planning.findings.some(
+            (f) => f.code === 'outside-availability' && f.assignmentIds.includes('split-after'),
+          ),
+          'Planning retains assignment evidence.',
+        );
+        equal(
+          (await w.assignments.get('split-after')).state,
+          'draft',
+          'A check never changes a plan.',
+        );
         const account = await w.leaveBalances.create({
           commandId: 'account',
           id: 'annual',

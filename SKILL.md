@@ -180,6 +180,27 @@ interrupted optimistic command: capacity stays reserved, retry exactly.
 Use ordinary exceptions.record for leave with no entitlement balance.
 See API.md for the supported date coverage, expiry and carry-forward rules.
 
+## Planning feasibility and coverage
+
+Use constraints.checkPlanning for stored draft/published assignments and
+approved exceptions, or pure checkPlanning with complete proposed
+assignments and exceptions. Caller supplies availability, personTags,
+qualification requirements and optional staffing demand. Omitted
+availability is unrestricted; available: [] means no available time.
+Person-wide and engagement-specific restrictions both apply. Recurring
+availability uses the same local-time recurrence helpers as work patterns.
+
+Coverage counts distinct people after planned breaks, then excludes
+unavailable, approved-exception and unqualified work from eligible
+headcount. Staffing-specific person codes select eligible people;
+assignment codes do not establish qualifications. Requirements are
+independent checks, not exclusive allocations. Check overlapping active
+assignments separately. Do not persist these caller-owned facts in the
+library merely to run an evaluation. No findings automatically enforce
+publication or enter the ordinary time calculation. See
+[API.md](API.md#check-roster-feasibility-and-staffing) and the packaged
+planning-checks example.
+
 ## Reports and review
 
 Use one composed query when the screen needs multiple views:

@@ -19,3 +19,7 @@ test('optional workforce extensions onboarding example', async () => {
 test('complete product workflow with leave, review errors and exact retry', async () => {
   await import('../examples/product-workflow.mjs');
 });
+
+test('caller-owned planning facts and staffing coverage example', async () => {
+  await import('../examples/planning-checks.mjs');
+});

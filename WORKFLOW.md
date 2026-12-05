@@ -29,15 +29,15 @@ with createWorkforce; it is not durable.
 
 ## 2. Choose the screens and their sources
 
-| Screen              | Reads                                                          | Writes                                                                                                  |
-| ------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| People and settings | Existing people; arrangements, calendars, policies, activities | Effective-dated configuration as needed                                                                 |
-| Roster editor       | assignments.find or query(include assignments)                 | assignments.create/createMany, reschedule, copy, swap, cancel; patterns for recurrence                  |
-| Roster publication  | constraints.check(source planned), selected plan revisions     | assignments.publish/publishMany                                                                         |
-| Attendance desk     | query(include assignments, attendance, issues, summaries)      | attendance.confirmAssignment for verified exact plans; attendance.record for observations; correct/void |
-| Leave inbox         | exceptions.find; optional leaveBalances.balance                | exceptions.record or leaveBalances.request; exceptions.approve/reject/cancel                            |
-| Review              | time.calculate; reviews.status                                 | reviews.approve/approveMany, reopen and reapprove                                                       |
-| Compensation        | Current approved reviewed intervals and quantities             | Application-owned rates and monetary operations                                                         |
+| Screen              | Reads                                                                                 | Writes                                                                                                  |
+| ------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| People and settings | Existing people; arrangements, calendars, policies, activities                        | Effective-dated configuration as needed                                                                 |
+| Roster editor       | assignments.find or query(include assignments)                                        | assignments.create/createMany, reschedule, copy, swap, cancel; patterns for recurrence                  |
+| Roster publication  | constraints.check(source planned), constraints.checkPlanning, selected plan revisions | assignments.publish/publishMany                                                                         |
+| Attendance desk     | query(include assignments, attendance, issues, summaries)                             | attendance.confirmAssignment for verified exact plans; attendance.record for observations; correct/void |
+| Leave inbox         | exceptions.find; optional leaveBalances.balance                                       | exceptions.record or leaveBalances.request; exceptions.approve/reject/cancel                            |
+| Review              | time.calculate; reviews.status                                                        | reviews.approve/approveMany, reopen and reapprove                                                       |
+| Compensation        | Current approved reviewed intervals and quantities                                    | Application-owned rates and monetary operations                                                         |
 
 Plan and actual records are different facts. A roster edit never rewrites
 attendance. The host owns approval permissions, employee access, UI and
@@ -74,6 +74,15 @@ Its findings report what was observed against those limits; they have no
 severity or enforcement decision. A host decides whether each finding
 prohibits publication, requires a supervisor decision or is simply displayed.
 A check is not a concurrent write lock.
+
+For roster feasibility, use constraints.checkPlanning with the proposed
+period and full relevant person selection. Supply the application's
+availability and qualification tags and optional staffing requirements.
+Display distinct planned versus eligible headcount and staffing-shortfall
+intervals. A demand requirement does not allocate staff: independently
+satisfied requirements may still conflict with each other. Review the
+overlap findings. The pure checkPlanning accepts an unsaved proposed roster
+and complete relevant exceptions without writing anything.
 
 time.calculate returns reconciliation issues. Its blocking issues prevent
 ordinary time review, unlike the separate constraint findings. Use

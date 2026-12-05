@@ -9,6 +9,11 @@ import type {
 } from './model.js';
 import type { Runner } from './session.js';
 import { WorkforceError } from './errors.js';
+import {
+  checkPlanningFromStore,
+  type PlanningQuery,
+  type PlanningResult,
+} from './planning-checks.js';
 import { AccountingDates } from './accounting-dates.js';
 import { assertInterval, overlaps, unionIntervals, subtractIntervals } from './intervals.js';
 import {
@@ -520,6 +525,11 @@ export function checkWorkConstraints(
  * using native identity selectors, not a scan of a person's work history. */
 export function constraintResource(runner: Runner) {
   return {
+    /** Read-only roster feasibility and coverage checks using caller-supplied
+     * availability, person tags and staffing requirements. No automatic enforcement. */
+    checkPlanning(input: PlanningQuery): Promise<PlanningResult> {
+      return checkPlanningFromStore(runner, input);
+    },
     /** Evaluate draft/published plans or closed actual attendance without writes. */
     async check(input: ConstraintQuery): Promise<ConstraintResult> {
       const resolved = {

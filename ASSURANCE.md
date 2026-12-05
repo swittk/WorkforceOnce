@@ -52,6 +52,11 @@ workload size, output size and median elapsed time for full, summary-with-diagno
 calculations in UTC and Bangkok, with quantity conservation and summary parity checks. Timings depend on the host, timezone database and competing workloads;
 the benchmark excludes durable storage and application network latency.
 
+The planning evaluator is checked against an independent minute-grid oracle,
+including overlapping plans, breaks, leave, qualification and availability
+restrictions. The real adapter conformance workflow also checks staffing
+coverage through existing indexed assignment/exception reads.
+
 ## Before a release or production adoption
 
 - Choose licensing and explicitly approve publication.

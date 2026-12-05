@@ -34,11 +34,14 @@ export interface Entity {
  * Local-clock segment relative to the authored roster date. Use day offsets for overnight/split
  * work; do not infer overnight from reversed clocks.
  */
-export interface LocalSegment {
+export interface LocalInterval {
   readonly startMinute: number;
   readonly startDayOffset: number;
   readonly endMinute: number;
   readonly endDayOffset: number;
+}
+/** A recurring work segment, including optional planned pauses. */
+export interface LocalSegment extends LocalInterval {
   readonly kind: WorkKind;
   readonly breaks?: readonly {
     readonly startMinute: number;

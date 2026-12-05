@@ -21,6 +21,26 @@ person summaries and overlap checks to that selection. An engagement-specific
 review depends only on its selected facts; another engagement's change does not
 invalidate it.
 
+## Planning observations
+
+Availability, qualifications and staffing demand can remain entirely
+caller-owned. They are not attendance facts and do not create expected
+work, leave credit or entitlement. A planning evaluation selects actual
+planned assignment pieces within a window (drafts optionally included),
+subtracts their breaks and compares them with supplied availability and
+approved exceptions. Person-wide and engagement-specific availability
+restrictions intersect. Approved exceptions affect only their engagement.
+Qualification requirements use person tags, not inferred qualifications
+from assignment labels.
+
+Each staffing requirement independently counts distinct people on
+matching intervals, then counts the eligible subset after explicit
+restrictions. Staffing requirements do not allocate mutually exclusive
+slots. Overlapping active plans for a person are separate findings;
+standby remains a separate work kind. Checks retain supporting record
+identities and considered revisions, do not mutate facts, and carry no
+enforcement severity. No additional persistent entity is required.
+
 ## Accounting
 
 Only published assignments create expected work. Draft/cancelled plans do not imply absence. Open records produce blocking issues without invented end times. Missing records mean unresolved attendance, never automatic absence.

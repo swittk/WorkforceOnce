@@ -302,6 +302,38 @@ no severity or enforcement decision. The caller
 decides whether publication is permitted; this is not a transactional
 approval guard. Open attendance makes actual checks incomplete.
 
+**Check availability and staffing coverage.**
+
+```ts
+const planning = await workforce.constraints.checkPlanning({
+  personIds,
+  startMs,
+  endMs,
+  availability: [{ personId: 'staff-a', unavailable: [{ startMs, endMs }] }],
+  personTags: [{ personId: 'staff-b', codes: ['trained'] }],
+  staffing: [
+    {
+      id: 'site-coverage',
+      startMs,
+      endMs,
+      minimumPeople: 2,
+      select: { locationId: 'site-a' },
+      requiredPersonCodes: ['trained'],
+    },
+  ],
+});
+```
+
+Caller-owned availability can be explicit or recurring. The check reads
+existing plans and approved leave/absence, detects overlapping active
+assignments, and returns exact coverage deficits after breaks and
+eligibility checks. Each requirement counts distinct people independently.
+Separate requirements are not a joint staffing allocation or solver.
+No extra records are required, no findings automatically block publication,
+and ordinary time calculations do not run these checks.
+See [API.md](API.md#check-roster-feasibility-and-staffing) and
+[examples/planning-checks.mjs](examples/planning-checks.mjs).
+
 **Track leave balances when required.** The leaveBalances resource stores
 explicit dated grants in days or minutes. Grant an annual entitlement, or
 materialize weekly/monthly accrual lots with their own effective dates.

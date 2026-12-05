@@ -1,3 +1,23 @@
+export {
+  expandAvailability,
+  type RecurringAvailability,
+  type AvailabilityWindow,
+} from './availability.js';
+export {
+  checkPlanning,
+  type PlanningQuery,
+  type PlanningAvailability,
+  type PlanningPersonTags,
+  type PlanningSelector,
+  type QualificationRequirement,
+  type StaffingRequirement,
+  type PlanningAssignment,
+  type PlanningFinding,
+  type PlanningFindingCode,
+  type StaffingSlice,
+  type StaffingCoverage,
+  type PlanningResult,
+} from './planning-checks.js';
 export type {
   LeaveBalanceInput,
   LeaveBalance,
@@ -138,7 +158,7 @@ export interface Workforce {
    * accounting evidence.
    */
   query: QueryResource;
-  /** Read-only validation of planned or observed work and rest against explicit rules. */
+  /** Read-only planning, coverage and work/rest evaluations against explicit caller rules. */
   constraints: ConstraintResource;
   /** Optional dated leave entitlements, accrual, reservation and balances. */
   leaveBalances: LeaveBalanceResource;

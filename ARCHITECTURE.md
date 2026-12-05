@@ -7,24 +7,25 @@ there is no separately maintained signature catalogue.
 
 ## Which file owns what?
 
-| File                                                      | Responsibility                                                                      |
-| --------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| model.ts                                                  | Immutable domain records, time quantities and inputs                                |
-| index.ts                                                  | Public exports and named facade                                                     |
-| assignments.ts, patterns.ts                               | Planned work and materialized recurrence                                            |
-| attendance.ts, events.ts                                  | Observed work, confirmation, raw events and correction                              |
-| exceptions.ts, reviews.ts                                 | Leave/absence and reviewed result transitions                                       |
-| resources.ts, subject.ts                                  | Shared reads, configuration and person/engagement defaults                          |
-| session.ts, commands.ts                                   | Scope/actor, batched reads, revision plans, exact retry and publication             |
-| storage.ts, memory-store.ts                               | Host contract and executable reference adapter                                      |
-| calculations.ts, query.ts                                 | Load bounded fact sets and compose reports                                          |
-| accounting-context.ts, accounting-dates.ts                | Select relevant facts and complete local accounting windows                         |
-| accounting-calendar.ts                                    | Prepare effective policy, local days and numeric counting buckets                   |
-| overtime-policy.ts, accounting-valuation.ts               | Compile selections and allocate fixed/planned quotas, designated overtime and tiers |
-| accounting-segments.ts, accounting-sweep.ts               | Emit physical contributions and reconcile interval boundaries                       |
-| accounting.ts, accounting-output.ts, person-accounting.ts | Classify time, aggregate quantities, retain attribution and report discrepancies    |
-| time.ts, intervals.ts, planning.ts                        | Shared local-clock, interval and recurrence rules                                   |
-| validation.ts, errors.ts                                  | Domain invariants and stable failure codes                                          |
+| File                                                      | Responsibility                                                                                       |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| model.ts                                                  | Immutable domain records, time quantities and inputs                                                 |
+| index.ts                                                  | Public exports and named facade                                                                      |
+| assignments.ts, patterns.ts                               | Planned work and materialized recurrence                                                             |
+| availability.ts, planning-checks.ts                       | Caller-owned recurring availability, qualification, overlap and independent staffing-coverage checks |
+| attendance.ts, events.ts                                  | Observed work, confirmation, raw events and correction                                               |
+| exceptions.ts, reviews.ts                                 | Leave/absence and reviewed result transitions                                                        |
+| resources.ts, subject.ts                                  | Shared reads, configuration and person/engagement defaults                                           |
+| session.ts, commands.ts                                   | Scope/actor, batched reads, revision plans, exact retry and publication                              |
+| storage.ts, memory-store.ts                               | Host contract and executable reference adapter                                                       |
+| calculations.ts, query.ts                                 | Load bounded fact sets and compose reports                                                           |
+| accounting-context.ts, accounting-dates.ts                | Select relevant facts and complete local accounting windows                                          |
+| accounting-calendar.ts                                    | Prepare effective policy, local days and numeric counting buckets                                    |
+| overtime-policy.ts, accounting-valuation.ts               | Compile selections and allocate fixed/planned quotas, designated overtime and tiers                  |
+| accounting-segments.ts, accounting-sweep.ts               | Emit physical contributions and reconcile interval boundaries                                        |
+| accounting.ts, accounting-output.ts, person-accounting.ts | Classify time, aggregate quantities, retain attribution and report discrepancies                     |
+| time.ts, intervals.ts, planning.ts                        | Shared local-clock, interval and recurrence rules                                                    |
+| validation.ts, errors.ts                                  | Domain invariants and stable failure codes                                                           |
 
 Files above are under src/. Read the resource JSDoc and
 [DOMAIN.md](DOMAIN.md) for terminology.
@@ -36,7 +37,10 @@ algebra, cached calendar dates and bounded logical-duty selectors;
 leave-ledger.ts validates dated quantities, and leave-balances.ts uses
 the existing session runner and one account revision for grants and
 reservations. Ordinary time calculations never read a leave account or
-run constraint checks.
+run constraint checks. planning-checks.ts is a separate optional read-only
+evaluator over assignments and exceptions, with caller-owned availability,
+qualification tags and demand. It reuses recurrence and physical interval
+algebra; no new storage entity or accounting hot-path step.
 
 The standard row adapter lives in rows.ts. The generic host supplies native
 indexed row reads and key-local locked writes; the core owns canonical

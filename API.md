@@ -59,7 +59,7 @@ indexed reads.
 | time                                          | calculate, summarize, summarizePeople, entries                                                                        |
 | reviews                                       | approve, approveMany, reopen, status, get, find, history                                                              |
 | query                                         | Load selected roster, attendance, exception and calculation views                                                     |
-| constraints                                   | check                                                                                                                 |
+| constraints                                   | check, checkPlanning                                                                                                  |
 | leaveBalances                                 | create, grant, accrue, adjust, carryForward, request, balance, get, find, history                                     |
 
 Definitions and policies use explicit full values on revision. Creation defaults
@@ -554,6 +554,153 @@ host decides whether to block, warn,
 request a correction or record an exception before publication. A result
 is based on observed current records, not a locked roster snapshot, and is
 not automatically part of time.reviews approval.
+
+## Check roster feasibility and staffing
+
+Use constraints.checkPlanning for stored draft/published assignments and
+approved exceptions. The pure checkPlanning function accepts the same
+query plus assignments and exceptions, including resolved proposed
+assignments from patterns.preview. Pass the complete candidate roster
+and relevant exceptions for the selected people, engagements and period;
+do not mix competing versions of the same assignment identity.
+
+```ts
+const result = await workforce.constraints.checkPlanning({
+  personIds,
+  startMs,
+  endMs,
+  includeDrafts: true,
+  availability: [
+    {
+      personId: 'staff-a',
+      available: [{ startMs, endMs }],
+      unavailable: [{ startMs: pauseStartMs, endMs: pauseEndMs }],
+    },
+  ],
+  personTags: [{ personId: 'staff-a', codes: ['qualified'] }],
+  qualifications: [
+    {
+      id: 'service-qualification',
+      select: { activityId: 'service', kind: 'active' },
+      requiredPersonCodes: ['qualified'],
+    },
+  ],
+  staffing: [
+    {
+      id: 'minimum-coverage',
+      startMs,
+      endMs,
+      minimumPeople: 3,
+      select: { activityId: 'service', locationId: 'site-a' },
+      requiredPersonCodes: ['qualified'],
+    },
+  ],
+});
+```
+
+All extra facts are optional, caller-owned data; no new database table or
+configuration resource is required. Drafts count by default, while cancelled
+assignments never count. Use includeDrafts: false for published-only
+coverage. The explicit personIds and optional engagementIds delimit both
+the checks and coverage; include every relevant person and relationship
+when checking the whole roster. All intervals and results are clipped to
+the supplied physical query window.
+
+### Availability and recurring windows
+
+Omit availability for unrestricted scheduling. For a person or engagement,
+omitting available means unrestricted except for unavailable intervals;
+an empty available list means never available. Multiple windows form a union;
+unavailable always wins within that rule. At most one rule per person-wide
+or engagement-specific key is permitted. If both a person-wide and an
+engagement-specific rule apply, both must allow the assignment.
+
+Both available and unavailable accept physical intervals and recurring
+local-time definitions:
+
+```ts
+const recurring = {
+  timeZone: 'Asia/Bangkok',
+  anchorDate: '2026-12-07',
+  recurrence: { frequency: 'weekly', weekdays: [1, 3, 5] },
+  segments: [
+    {
+      startMinute: 480,
+      startDayOffset: 0,
+      endMinute: 960,
+      endDayOffset: 0,
+    },
+  ],
+} as const;
+
+const availability = [{ personId, available: [recurring] }];
+```
+
+Use expandAvailability(recurring, { startMs, endMs }) to obtain the clipped
+physical union separately if needed. Recurrence uses the same anchor,
+weekly blocks, explicit day offsets, excludedDates and per-date overrides
+as work patterns. untilDate is exclusive. Interval defaults to 1;
+disambiguation defaults to reject for ambiguous/nonexistent local times.
+The dates and timezone, not a server-local clock, determine physical
+coverage. Recurring availability is not an assignment and does not imply
+expected attendance or credited hours.
+
+### Qualification, overlap and coverage semantics
+
+Person tags are caller-supplied attributes valid over the evaluation
+window, not credentials inferred by the library. Use separate checks or
+supply appropriate facts when a person's qualifications change within
+a period. Missing person tags do not satisfy required person codes.
+All specified activity/location/engagement/kind selectors are ANDed;
+requiredAssignmentCodes must all occur on the same assignment.
+requiredPersonCodes must all occur on that person's tag set. Assignment
+codes cannot prove a qualification.
+
+Coverage is net of all planned breaks, whether paid or unpaid. Approved
+leave/absence removes eligible coverage only in the same engagement;
+requested, rejected or cancelled exceptions do not. A date-based
+exception uses its actual local date boundaries. Availability and approved
+exception findings intersect the selected assignment pieces after breaks.
+Both active and standby plans can be checked for availability and leave.
+By default overlapping distinct active assignments of the same person
+(including across selected engagements) are reported separately. Standby
+can coexist with active work and is not an active-work overlap.
+checkOverlaps: false and checkExceptions: false explicitly disable the
+respective checks; disabling exception checks also stops excluding those
+exceptions from eligible coverage.
+
+A qualification requirement flags selected assignments whose person lacks
+the required tags and excludes their work from eligible coverage. A staffing
+requirement is a positive minimum distinct-person count over a physical
+interval. It defaults to active work; select.kind: 'standby' measures
+standby separately. Staffing-specific person codes filter eligible coverage
+of that requirement; they do not create an additional assignment
+qualification rule.
+
+PlanningResult.coverage contains each overlapping requirement's clipped
+interval, including gaps with zero people, split where counts change:
+
+- plannedPeople: distinct people on matching planned pieces, before
+  availability, approved leave or qualification exclusions.
+- eligiblePeople: distinct matching people after those exclusions.
+- missingPeople: max(0, minimumPeople - eligiblePeople).
+
+Overlapping plans for one person contribute at most one person within
+each requirement. Adjacent equal-count slices coalesce; a coverage slice
+does not assert unchanged membership. Each requirement is evaluated
+independently. A person may count toward different simultaneous
+requirements; inspect assignment-overlap findings and use a separate
+allocation/optimization workflow for mutually exclusive slots. This is not
+a staffing solver or a certificate of simultaneous feasibility.
+
+The typed findings identify assignment-overlap, outside-availability,
+approved-exception-overlap, missing-qualification and staffing-shortfall,
+with intervals and applicable person, assignment, exception or requirement
+IDs. None carries enforcement severity. inputs lists persisted workforce
+record revisions considered in the evaluation; caller-owned facts have no
+library version. The result is a read-only observation, not a locked roster
+snapshot or saved review. Neither publication nor ordinary time calculation
+runs this evaluation automatically.
 
 ## Leave entitlements and balances
 

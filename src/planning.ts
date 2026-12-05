@@ -5,6 +5,7 @@ import type {
   Interval,
   LocalDate,
   LocalSegment,
+  LocalInterval,
   WorkAssignment,
   WorkCalendar,
   WorkPattern,
@@ -39,12 +40,18 @@ function localPosition(minute: number, dayOffset: number): number {
   return position;
 }
 
-/** Day offsets are explicit; an earlier end clock never silently means tomorrow. */
-export function validateLocalSegment(segment: LocalSegment): void {
+/** Shared local-clock interval validation, including explicit overnight offsets. */
+export function validateLocalInterval(segment: LocalInterval): { start: number; end: number } {
   const start = localPosition(segment.startMinute, segment.startDayOffset);
   const end = localPosition(segment.endMinute, segment.endDayOffset);
   if (end <= start)
     throw new WorkforceError('INVALID_RECORD', 'A local segment must end after its start.');
+  return { start, end };
+}
+
+/** Day offsets are explicit; an earlier end clock never silently means tomorrow. */
+export function validateLocalSegment(segment: LocalSegment): void {
+  const { start, end } = validateLocalInterval(segment);
   const breaks: { start: number; end: number }[] = [];
   for (const item of segment.breaks ?? []) {
     breaks.push({
@@ -66,7 +73,10 @@ export function validateLocalSegment(segment: LocalSegment): void {
 }
 
 /** Weekly cadence uses seven-day blocks from anchorDate, then a weekday filter. */
-export function patternMatchesDate(pattern: WorkPattern, date: LocalDate): boolean {
+export function patternMatchesDate(
+  pattern: Pick<WorkPattern, 'anchorDate' | 'untilDate' | 'recurrence'>,
+  date: LocalDate,
+): boolean {
   const elapsed = daysBetween(pattern.anchorDate, date);
   if (elapsed < 0 || (pattern.untilDate !== undefined && date >= pattern.untilDate)) return false;
   if (pattern.recurrence.frequency === 'daily') {
@@ -84,7 +94,19 @@ export function patternMatchesDate(pattern: WorkPattern, date: LocalDate): boole
   );
 }
 
-export function validatePattern(pattern: WorkPattern): void {
+/** Shared recurrence definition; no persisted identity or work kind required. */
+export type RecurringLocalSchedule<S extends LocalInterval> = Pick<
+  WorkPattern,
+  'timeZone' | 'anchorDate' | 'untilDate' | 'recurrence' | 'excludedDates' | 'disambiguation'
+> & {
+  readonly segments: readonly S[];
+  readonly overrides: Readonly<Record<LocalDate, readonly S[] | null>>;
+};
+
+export function validateRecurringSchedule<S extends LocalInterval>(
+  pattern: RecurringLocalSchedule<S>,
+  validateSegment: (segment: S) => unknown,
+): void {
   assertLocalDate(pattern.anchorDate);
   if (pattern.untilDate !== undefined) {
     assertLocalDate(pattern.untilDate);
@@ -109,7 +131,7 @@ export function validatePattern(pattern: WorkPattern): void {
   }
   if (!pattern.segments.length)
     throw new WorkforceError('INVALID_RECORD', 'A pattern needs at least one segment.');
-  for (const segment of pattern.segments) validateLocalSegment(segment);
+  for (const segment of pattern.segments) validateSegment(segment);
   for (const date of pattern.excludedDates) assertLocalDate(date);
   for (const [date, segments] of Object.entries(pattern.overrides)) {
     assertLocalDate(date);
@@ -118,14 +140,18 @@ export function validatePattern(pattern: WorkPattern): void {
         'INVALID_POLICY',
         'An override must replace a date selected by the recurrence. Use an independent assignment for an extra date.',
       );
-    for (const segment of segments ?? []) validateLocalSegment(segment);
+    for (const segment of segments ?? []) validateSegment(segment);
   }
 }
 
-function resolveSegmentInterval(
+export function validatePattern(pattern: WorkPattern): void {
+  validateRecurringSchedule(pattern, validateLocalSegment);
+}
+
+export function resolveSegmentInterval(
   pattern: Pick<WorkPattern, 'timeZone' | 'disambiguation'>,
   rosterDate: LocalDate,
-  segment: LocalSegment,
+  segment: LocalInterval,
   window?: Interval,
 ): Interval | undefined {
   const start = {
@@ -212,6 +238,44 @@ export function resolveWorkSegment(
   return { ...interval, kind: segment.kind, breaks };
 }
 
+/** Visit candidate recurring local segments using the existing exact bounded
+ * date expansion. The caller resolves and clips its own interval kind. */
+export function visitRecurringSegments<S extends LocalInterval>(
+  pattern: RecurringLocalSchedule<S>,
+  window: Interval,
+  visit: (date: LocalDate, index: number, segment: S) => void,
+): void {
+  let minStartOffset = Infinity;
+  let maxEndOffset = -Infinity;
+  const segmentGroups = [pattern.segments, ...Object.values(pattern.overrides)];
+  for (const segments of segmentGroups) {
+    for (const segment of segments ?? []) {
+      minStartOffset = Math.min(minStartOffset, segment.startDayOffset);
+      maxEndOffset = Math.max(maxEndOffset, segment.endDayOffset);
+    }
+  }
+  if (minStartOffset === Infinity) return;
+  // The extra day covers explicit earlier/later resolution of a skipped local date.
+  let first = paddedLocalDate(localDateAt(window.startMs, pattern.timeZone), -maxEndOffset - 1);
+  let last = paddedLocalDate(localDateAt(window.endMs - 1, pattern.timeZone), -minStartOffset + 1);
+  if (first < pattern.anchorDate) first = pattern.anchorDate;
+  if (pattern.untilDate !== undefined && last >= pattern.untilDate)
+    last = addLocalDays(pattern.untilDate, -1);
+  const excluded = new Set(pattern.excludedDates);
+  const finalDay = Date.parse(last + 'T00:00:00Z');
+  for (let day = Date.parse(first + 'T00:00:00Z'); day <= finalDay; day += 86_400_000) {
+    const date = new Date(day).toISOString().slice(0, 10);
+    if (!patternMatchesDate(pattern, date) || excluded.has(date)) continue;
+    const replacement = pattern.overrides[date];
+    const segments = replacement === undefined ? pattern.segments : replacement;
+    if (segments === null) continue;
+    for (let index = 0; index < segments.length; index++) {
+      const segment = segments[index]!;
+      visit(date, index, segment);
+    }
+  }
+}
+
 /**
  * Materialize full overlapping assignments, without writing or changing old occurrences.
  * Identity is stable by pattern, roster date and segment position, independent of revision.
@@ -223,53 +287,27 @@ export function expandWorkPattern(
 ): CreateInput<WorkAssignment>[] {
   assertInterval(window);
   validatePattern(pattern);
-  let minStartOffset = Infinity;
-  let maxEndOffset = -Infinity;
-  const segmentGroups = [pattern.segments, ...Object.values(pattern.overrides)];
-  for (const segments of segmentGroups) {
-    for (const segment of segments ?? []) {
-      minStartOffset = Math.min(minStartOffset, segment.startDayOffset);
-      maxEndOffset = Math.max(maxEndOffset, segment.endDayOffset);
-    }
-  }
-  if (minStartOffset === Infinity) return [];
-  // The extra day covers explicit earlier/later resolution of a skipped local date.
-  let first = paddedLocalDate(localDateAt(window.startMs, pattern.timeZone), -maxEndOffset - 1);
-  let last = paddedLocalDate(localDateAt(window.endMs - 1, pattern.timeZone), -minStartOffset + 1);
-  if (first < pattern.anchorDate) first = pattern.anchorDate;
-  if (pattern.untilDate !== undefined && last >= pattern.untilDate)
-    last = addLocalDays(pattern.untilDate, -1);
-  const excluded = new Set(pattern.excludedDates);
   const assignments: CreateInput<WorkAssignment>[] = [];
-  const finalDay = Date.parse(last + 'T00:00:00Z');
-  for (let day = Date.parse(first + 'T00:00:00Z'); day <= finalDay; day += 86_400_000) {
-    const date = new Date(day).toISOString().slice(0, 10);
-    if (!patternMatchesDate(pattern, date) || excluded.has(date)) continue;
-    const replacement = pattern.overrides[date];
-    const segments = replacement === undefined ? pattern.segments : replacement;
-    if (segments === null) continue;
-    for (let index = 0; index < segments.length; index++) {
-      const segment = segments[index]!;
-      const resolved = resolveWorkSegment(pattern, date, segment, window);
-      if (!resolved) continue;
-      const occurrenceKey = `pattern:${encodeURIComponent(pattern.id)}:${date}:${index}`;
-      assignments.push({
-        id: occurrenceKey,
-        occurrenceKey,
-        patternId: pattern.id,
-        personId: pattern.personId,
-        engagementId: pattern.engagementId,
-        ...(pattern.activityId === undefined ? {} : { activityId: pattern.activityId }),
-        ...(pattern.locationId === undefined ? {} : { locationId: pattern.locationId }),
-        rosterDate: date,
-        timeZone: pattern.timeZone,
-        ...resolved,
-        dutyId: JSON.stringify(['pattern', pattern.id, date]),
-        classificationCodes: pattern.classificationCodes,
-        state,
-      });
-    }
-  }
+  visitRecurringSegments(pattern, window, (date, index, segment) => {
+    const resolved = resolveWorkSegment(pattern, date, segment, window);
+    if (!resolved) return;
+    const occurrenceKey = `pattern:${encodeURIComponent(pattern.id)}:${date}:${index}`;
+    assignments.push({
+      id: occurrenceKey,
+      occurrenceKey,
+      patternId: pattern.id,
+      personId: pattern.personId,
+      engagementId: pattern.engagementId,
+      ...(pattern.activityId === undefined ? {} : { activityId: pattern.activityId }),
+      ...(pattern.locationId === undefined ? {} : { locationId: pattern.locationId }),
+      rosterDate: date,
+      timeZone: pattern.timeZone,
+      ...resolved,
+      dutyId: JSON.stringify(['pattern', pattern.id, date]),
+      classificationCodes: pattern.classificationCodes,
+      state,
+    });
+  });
   return assignments.sort(
     (a, b) =>
       a.startMs - b.startMs || a.endMs - b.endMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
