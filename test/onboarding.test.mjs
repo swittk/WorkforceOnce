@@ -7,3 +7,7 @@ test('unconfigured onboarding workflow and review freshness example', async () =
 test('configured working-time and review example', async () => {
   await import('../examples/basic.mjs');
 });
+
+test('advanced valuation onboarding example', async () => {
+  await import('../examples/valuation.mjs');
+});

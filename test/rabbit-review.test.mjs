@@ -43,7 +43,7 @@ const calculate = (input, selected) =>
       exceptions: input.exceptions,
     }),
   });
-const conflict = (result) => result.issues.some((issue) => issue.code === 'weekly-policy-conflict');
+const conflict = (result) => result.issues.some((issue) => issue.code === 'period-policy-conflict');
 async function write(store, name, changes) {
   return executeCommand(store, {
     scopeId: 'example',
@@ -73,12 +73,12 @@ async function setup(input = facts(), store = createMemoryStore()) {
   };
 }
 function transition(oldEnd, newStart, newWeekStart = 1) {
-  const input = facts({}, { weeklyThresholdMinutes: 2400 });
+  const input = facts({}, { periodOvertime: { thresholdMinutes: 2400 } });
   input.policies.push({
     ...input.policies[0],
     id: 'next-policy',
     weekStartsOn: newWeekStart,
-    weeklyThresholdMinutes: 1800,
+    periodOvertime: { thresholdMinutes: 1800 },
   });
   input.arrangements[0] = { ...input.arrangements[0], effectiveTo: oldEnd };
   input.arrangements.push({
@@ -114,8 +114,8 @@ test('a new Sunday-start counting week retains the Monday-start predecessor when
 });
 
 test('daily and weekly engagements have independent evidence, quantities and freshness', async () => {
-  const input = facts({}, { weeklyThresholdMinutes: 2400 });
-  input.policies.push({ ...input.policies[0], id: 'daily', weeklyThresholdMinutes: undefined });
+  const input = facts({}, { periodOvertime: { thresholdMinutes: 2400 } });
+  input.policies.push({ ...input.policies[0], id: 'daily', periodOvertime: undefined });
   input.arrangements.push({
     ...input.arrangements[0],
     id: 'daily-arrangement',

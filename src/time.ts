@@ -1,4 +1,4 @@
-import type { Interval, LocalDate } from './model.js';
+import type { Interval, LocalDate, OvertimePeriod } from './model.js';
 import { WorkforceError } from './errors.js';
 import { assertInterval } from './intervals.js';
 
@@ -290,15 +290,68 @@ export function createDayBoundaryResolver(timeZone: string) {
   };
 }
 
-/** Expand before calculating; clip the classified results only afterwards. */
+/** Validate a configured longer-period boundary before using it. */
+export function validateOvertimePeriod(period: OvertimePeriod | undefined): void {
+  if (period === undefined || period.kind === 'week' || period.kind === 'month') return;
+  if (
+    period.kind !== 'fixed-weeks' ||
+    !Number.isInteger(period.weeks) ||
+    period.weeks < 1 ||
+    period.weeks > 52
+  )
+    throw new WorkforceError(
+      'INVALID_POLICY',
+      'Fixed overtime period must contain 1–52 whole weeks.',
+    );
+  assertLocalDate(period.anchorDate);
+}
+
+/** Calendar bucket start and inclusive last local date. Anchor blocks extend
+ * in both directions; never use elapsed milliseconds for calendar weeks. */
+export function countingPeriodDates(
+  date: LocalDate,
+  weekStartsOn: number,
+  period: OvertimePeriod | undefined,
+): { start: LocalDate; last: LocalDate } {
+  if (!period || period.kind === 'week') {
+    const start = startOfWeekDate(date, weekStartsOn);
+    return { start, last: addLocalDays(start, 6) };
+  }
+  if (period.kind === 'month') {
+    assertLocalDate(date);
+    const start = date.slice(0, 7) + '-01';
+    const value = new Date(start + 'T00:00:00.000Z');
+    value.setUTCMonth(value.getUTCMonth() + 1, 0);
+    return { start, last: value.toISOString().slice(0, 10) };
+  }
+  const length = period.weeks * 7;
+  const offset = daysBetween(period.anchorDate, date);
+  const start = addLocalDays(period.anchorDate, Math.floor(offset / length) * length);
+  return { start, last: addLocalDays(start, length - 1) };
+}
+/** Stable boundary identity, independent of policy record ID. */
+export function countingPeriodKey(
+  period: OvertimePeriod | undefined,
+  weekStartsOn: number,
+): string {
+  if (!period || period.kind === 'week') return 'week:' + weekStartsOn;
+  if (period.kind === 'month') return 'month';
+  return 'fixed-weeks:' + period.weeks + ':' + period.anchorDate;
+}
+
 interface ContextExpansion {
   readonly period: Interval;
   readonly timeZone: string;
-  readonly weekStartsOn: number;
-  readonly weekly: boolean;
+  readonly weekStartsOn?: number;
+  /** Omit to expand only to full local days. */
+  readonly countingPeriod?: OvertimePeriod;
 }
+/** Complete local-day or configured counting-period bounds, before report clipping. */
 export function expandCalculationContext(input: ContextExpansion): Interval {
-  return expandWithCalendar(input, localDateAt, localDayInterval, startOfWeekDate);
+  validateOvertimePeriod(input.countingPeriod);
+  return expandWithCalendar(input, localDateAt, localDayInterval, (date, weekStartsOn, period) =>
+    countingPeriodDates(date, weekStartsOn, period),
+  );
 }
 
 /** Internal shared expansion rule with exact cached or uncached boundaries. */
@@ -306,14 +359,18 @@ export function expandWithCalendar(
   input: ContextExpansion,
   dateAt: (instant: number, zone: string) => LocalDate,
   day: (date: LocalDate, zone: string) => Interval,
-  weekStart: (date: LocalDate, weekStartsOn: number) => LocalDate,
+  bucket: (
+    date: LocalDate,
+    weekStartsOn: number,
+    period: OvertimePeriod,
+  ) => { start: LocalDate; last: LocalDate },
 ): Interval {
   assertInterval(input.period);
   let first = dateAt(input.period.startMs, input.timeZone);
   let last = dateAt(input.period.endMs - 1, input.timeZone);
-  if (input.weekly) {
-    first = weekStart(first, input.weekStartsOn);
-    last = addLocalDays(weekStart(last, input.weekStartsOn), 6);
+  if (input.countingPeriod) {
+    first = bucket(first, input.weekStartsOn ?? 1, input.countingPeriod).start;
+    last = bucket(last, input.weekStartsOn ?? 1, input.countingPeriod).last;
   }
   return { startMs: day(first, input.timeZone).startMs, endMs: day(last, input.timeZone).endMs };
 }

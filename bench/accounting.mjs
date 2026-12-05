@@ -33,8 +33,8 @@ function workload(people, days, zone) {
     policies: [
       {
         ...metadata('policy'),
-        dailyThresholdMinutes: 480,
-        weeklyThresholdMinutes: 2400,
+        dailyOvertime: { thresholdMinutes: 480 },
+        periodOvertime: { thresholdMinutes: 2400 },
         weekStartsOn: 1,
         creditPaidBreaks: false,
         latenessToleranceMinutes: 0,
@@ -117,7 +117,10 @@ function verify(result, people, days) {
     creditedMs: days * 9 * HOUR,
     regularMs: weeks * 40 * HOUR,
     dailyOvertimeMs: days * HOUR,
-    weeklyOvertimeMs: weeks * 16 * HOUR,
+    periodOvertimeMs: weeks * 16 * HOUR,
+    designatedOvertimeMs: 0,
+    workedOvertimeMs: (days + weeks * 16) * HOUR,
+    overtimeMs: (days + weeks * 16) * HOUR,
     breakMs: days * HOUR,
     paidBreakMs: 0,
     creditedBreakMs: 0,
@@ -135,9 +138,10 @@ function verify(result, people, days) {
     assert.equal(summary.assignmentCount, days);
     assert.equal(summary.attendedDutyCount, days);
     assert.equal(summary.workedDutyCount, days);
+    assert.equal(summary.overtimeByCategory.work, expectedPerson.workedOvertimeMs);
     assert.equal(
       summary.workedMs,
-      summary.regularMs + summary.dailyOvertimeMs + summary.weeklyOvertimeMs,
+      summary.regularMs + summary.workedOvertimeMs + summary.unclassifiedMs,
     );
   }
   assert.equal(totals.workedMs, people * days * 9 * HOUR);
@@ -155,7 +159,7 @@ function verify(result, people, days) {
     totals,
     conservation: {
       workedEqualsRegularPlusOvertime:
-        totals.workedMs === totals.regularMs + totals.dailyOvertimeMs + totals.weeklyOvertimeMs,
+        totals.workedMs === totals.regularMs + totals.dailyOvertimeMs + totals.periodOvertimeMs,
       workedEqualsExpectedPhysicalTime: totals.workedMs === people * days * 9 * HOUR,
       plannedEqualsWorked: totals.plannedWorkMs === totals.workedMs,
       creditedEqualsWorked: totals.creditedMs === totals.workedMs,

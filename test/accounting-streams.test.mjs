@@ -92,8 +92,13 @@ test('cached exact midnight resolution preserves skipped days, DST, non-hour off
         for (const weekly of [true, false]) {
           const period = { startMs: exact.startMs + 1, endMs: exact.endMs - 1 };
           assert.deepEqual(
-            cached.expand(period, zone, 1, weekly),
-            expandCalculationContext({ period, timeZone: zone, weekStartsOn: 1, weekly }),
+            cached.expand(period, zone, 1, weekly ? { kind: 'week' } : undefined),
+            expandCalculationContext({
+              period,
+              timeZone: zone,
+              weekStartsOn: 1,
+              countingPeriod: weekly ? { kind: 'week' } : undefined,
+            }),
           );
         }
       }
@@ -123,7 +128,11 @@ test('direct break-gap emission preserves union, paid-break conflicts and thresh
         }),
       ],
     },
-    { dailyThresholdMinutes: 240, weeklyThresholdMinutes: 180, creditPaidBreaks: true },
+    {
+      dailyOvertime: { thresholdMinutes: 240 },
+      periodOvertime: { thresholdMinutes: 180 },
+      creditPaidBreaks: true,
+    },
   );
   const period = query(start, end);
   const plan = prepareAccountingContext({
@@ -158,7 +167,7 @@ test('direct break-gap emission preserves union, paid-break conflicts and thresh
   assert.equal(s.creditedBreakMs, HOUR);
   assert.equal(s.creditedMs, 7 * HOUR);
   assert.equal(s.regularMs, 3 * HOUR);
-  assert.equal(s.weeklyOvertimeMs, HOUR);
+  assert.equal(s.periodOvertimeMs, HOUR);
   assert.equal(s.dailyOvertimeMs, 2 * HOUR);
   assert.equal(s.byCode.clinic, 6 * HOUR);
   assert.equal(s.byActivity.opd, 6 * HOUR);

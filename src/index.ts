@@ -72,7 +72,7 @@ export interface Workforce {
   activities: ConfigResource<'activities'>;
   /** Working days, rest days and dated holiday overrides. */
   calendars: ConfigResource<'calendars'>;
-  /** Active-work overtime thresholds, paid-break credit and time labels. */
+  /** Overtime threshold/eligibility rules, paid-break credit and time labels. */
   policies: ConfigResource<'policies'>;
   /** Effective working arrangements that select a person's calendar, policy and optional weekly target. */
   arrangements: ConfigResource<'arrangements'>;

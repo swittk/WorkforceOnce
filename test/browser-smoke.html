@@ -19,6 +19,7 @@
         const day = localDayInterval('2026-03-08', 'America/New_York');
         if (day.endMs - day.startMs !== 23 * 3600000) throw new Error('Timezone mismatch');
         await import('../examples/basic.mjs');
+        await import('../examples/valuation.mjs');
         document.getElementById('result').textContent = 'PASS';
       } catch (error) {
         document.getElementById('result').textContent = 'FAIL: ' + String(error);

@@ -252,7 +252,6 @@ test('calculation context covers local days or weeks before report clipping', ()
       period,
       timeZone: 'America/New_York',
       weekStartsOn: 1,
-      weekly: false,
     }),
     physical('2026-03-04T05:00:00Z', '2026-03-05T05:00:00Z'),
   );
@@ -260,7 +259,7 @@ test('calculation context covers local days or weeks before report clipping', ()
     period,
     timeZone: 'America/New_York',
     weekStartsOn: 1,
-    weekly: true,
+    countingPeriod: { kind: 'week' },
   });
   assert.deepEqual(week, physical('2026-03-02T05:00:00Z', '2026-03-09T04:00:00Z'));
   assert.equal(week.endMs - week.startMs, 167 * hour);

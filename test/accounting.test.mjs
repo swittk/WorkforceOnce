@@ -73,7 +73,7 @@ test('classification uses full daily history before clipping', () => {
         record('afternoon', MONDAY + 13 * HOUR, MONDAY + 17 * HOUR),
       ],
     },
-    { dailyThresholdMinutes: 240 },
+    { dailyOvertime: { thresholdMinutes: 240 } },
   );
   const result = calculate(input, { startMs: MONDAY + 13 * HOUR, endMs: MONDAY + 17 * HOUR });
   assert.equal(summary(result).workedMs, 4 * HOUR);
@@ -86,7 +86,7 @@ test('threshold cuts preserve milliseconds without rounding', () => {
   const result = calculate(
     facts(
       { records: [record('actual', MONDAY + 8 * HOUR, MONDAY + 8 * HOUR + 60_001)] },
-      { dailyThresholdMinutes: 1 },
+      { dailyOvertime: { thresholdMinutes: 1 } },
     ),
   );
   assert.equal(summary(result).regularMs, 60_000);

@@ -44,7 +44,7 @@ async function fixture() {
   await workforce.policies.create({
     ...command('policy'),
     id: 'policy-a',
-    dailyThresholdMinutes: 480,
+    dailyOvertime: { thresholdMinutes: 480 },
     weekStartsOn: 1,
     creditPaidBreaks: false,
     latenessToleranceMinutes: 0,

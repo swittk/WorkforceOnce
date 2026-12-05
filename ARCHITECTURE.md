@@ -7,23 +7,24 @@ there is no separately maintained signature catalogue.
 
 ## Which file owns what?
 
-| File                                                      | Responsibility                                                                   |
-| --------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| model.ts                                                  | Immutable domain records, time quantities and inputs                             |
-| index.ts                                                  | Public exports and named facade                                                  |
-| assignments.ts, patterns.ts                               | Planned work and materialized recurrence                                         |
-| attendance.ts, events.ts                                  | Observed work, confirmation, raw events and correction                           |
-| exceptions.ts, reviews.ts                                 | Leave/absence and reviewed result transitions                                    |
-| resources.ts, subject.ts                                  | Shared reads, configuration and person/engagement defaults                       |
-| session.ts, commands.ts                                   | Scope/actor, batched reads, revision plans, exact retry and publication          |
-| storage.ts, memory-store.ts                               | Host contract and executable reference adapter                                   |
-| calculations.ts, query.ts                                 | Load bounded fact sets and compose reports                                       |
-| accounting-context.ts, accounting-dates.ts                | Select relevant facts and complete local accounting windows                      |
-| accounting-calendar.ts                                    | Prepare effective policy, local days and numeric counting buckets                |
-| accounting-segments.ts, accounting-sweep.ts               | Emit physical contributions and reconcile interval boundaries                    |
-| accounting.ts, accounting-output.ts, person-accounting.ts | Classify time, aggregate quantities, retain attribution and report discrepancies |
-| time.ts, intervals.ts, planning.ts                        | Shared local-clock, interval and recurrence rules                                |
-| validation.ts, errors.ts                                  | Domain invariants and stable failure codes                                       |
+| File                                                      | Responsibility                                                                      |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| model.ts                                                  | Immutable domain records, time quantities and inputs                                |
+| index.ts                                                  | Public exports and named facade                                                     |
+| assignments.ts, patterns.ts                               | Planned work and materialized recurrence                                            |
+| attendance.ts, events.ts                                  | Observed work, confirmation, raw events and correction                              |
+| exceptions.ts, reviews.ts                                 | Leave/absence and reviewed result transitions                                       |
+| resources.ts, subject.ts                                  | Shared reads, configuration and person/engagement defaults                          |
+| session.ts, commands.ts                                   | Scope/actor, batched reads, revision plans, exact retry and publication             |
+| storage.ts, memory-store.ts                               | Host contract and executable reference adapter                                      |
+| calculations.ts, query.ts                                 | Load bounded fact sets and compose reports                                          |
+| accounting-context.ts, accounting-dates.ts                | Select relevant facts and complete local accounting windows                         |
+| accounting-calendar.ts                                    | Prepare effective policy, local days and numeric counting buckets                   |
+| overtime-policy.ts, accounting-valuation.ts               | Compile selections and allocate fixed/planned quotas, designated overtime and tiers |
+| accounting-segments.ts, accounting-sweep.ts               | Emit physical contributions and reconcile interval boundaries                       |
+| accounting.ts, accounting-output.ts, person-accounting.ts | Classify time, aggregate quantities, retain attribution and report discrepancies    |
+| time.ts, intervals.ts, planning.ts                        | Shared local-clock, interval and recurrence rules                                   |
+| validation.ts, errors.ts                                  | Domain invariants and stable failure codes                                          |
 
 Files above are under src/. Read the resource JSDoc and
 [DOMAIN.md](DOMAIN.md) for terminology.
@@ -51,7 +52,7 @@ organization-wide snapshot requirement.
 Example: workforce.time.calculate(query).
 
 1. calculations.ts loads relevant arrangements, calendars and policies.
-   accounting-context.ts resolves the complete local day/week context and
+   accounting-context.ts resolves the complete local day/counting-period context and
    extends planned-work reads where date-based exceptions require it.
    calculations.ts reads physical and authored-roster ranges and any linked
    event evidence, merging duplicate identities.
@@ -68,8 +69,12 @@ Example: workforce.time.calculate(query).
    calendar boundaries. Ordered disjoint streams use a cursor, while genuine
    overlap retains all active sources. The internal active view is reused;
    snapshot callers get stable copies. Do not retain the mutable sweep view.
-6. accounting.ts computes daily then weekly thresholds, credited quantities
-   and conflicts across each slice. It clips the reported results only after
+6. overtime-policy.ts compiles selected categories and rule limits once per
+   policy. accounting-valuation.ts allocates designated, daily and longer
+   period overtime using numerical counters; it merges planned coverage
+   and reuses the prepared sweep only when planned/count-only-first rules
+   need complete-bucket preparation. accounting.ts retains independent
+   physical and credited quantities and emits the shared classification. It clips the reported results only after
    applying complete counting-period context. accounting-output.ts handles
    attribution and output; person-accounting.ts unions physical time across
    multiple selected engagements.

@@ -58,8 +58,8 @@ offsets are explicit; no overnight interval is guessed from reversed clocks.
 
 Classification codes are caller-defined labels such as training or night.
 Policy clock windows can add labels to physical time. They do not set a wage,
-legal entitlement or payroll category. Regular, daily-overtime and
-weekly-overtime are separate calculated time classes.
+legal entitlement or payroll category. Regular, daily-overtime, period-overtime, designated-overtime and
+unclassified are separate calculated time classes.
 
 Each effective arrangement can reference a calendar and policy, and
 optionally specify weeklyTargetMinutes. This is the contractual weekly
@@ -193,7 +193,7 @@ const status = await workforce.reviews.status(approved.id);
 // review preserves the saved result; current is recomputed; stale compares inputs.
 ```
 
-The facade reads complete applicable local days/weeks, then reports the requested
+The facade reads complete applicable local days and counting periods, then reports the requested
 interval. Standalone calculateWork accepts an explicit complete fact set and
 context; use requiredContext with arrangements and policies to find the accounting fetch window, fetch overlapping exceptions, then supply those exceptions to requiredContext to include the full planned-work evidence for date-based exceptions. Fetch assignments over the expanded window, but attendance only over the accounting window. An incomplete declared context is rejected. A wider supplied envelope does not alter the per-engagement calculation.
 
@@ -227,11 +227,9 @@ is breakMs minus paidBreakMs minus disputedBreakMs.
 creditPaidBreaks is a boolean policy option (default true, including when no
 policy is configured). Set false only when the host deliberately wants paid
 breaks excluded from the credit total. This never changes break paid status
-or overtime. All daily/weekly thresholds classify active work only: daily
-overtime is removed before the weekly threshold classifies remaining work.
-Do not interpret these as universal legal overtime rules. More elaborate
-valuation of paid rest, leave or on-call time belongs to the host's chosen
-accounting/compensation rules.
+or overtime. Overtime counts active work by default; the configurable
+valuation rules below can count or classify other time categories.
+These are explicit contractual rules, not universal legal overtime rules.
 
 A WorkEntry has paid true/false for explicit break or exception treatment,
 null for active work, standby or disputed break evidence. null does not
@@ -263,6 +261,148 @@ Compensation should inspect unresolved issues, unclassified quantities and any a
 and classification references to effective rates, and preserve the review ID
 and revision in its result. WorkforceOnce calculates quantities; compensation
 rules determine money.
+
+## Configure overtime
+
+A policy may omit both rules, configure one, or configure both:
+
+```ts
+const policy = await workforce.policies.create({
+  commandId,
+  id: 'working-time',
+  dailyOvertime: { thresholdMinutes: 480 },
+  periodOvertime: { thresholdMinutes: 2400 },
+});
+```
+
+No rule means no automatic overtime for that bucket. An arrangement without a
+resolved policy still reports unclassified active work. The default longer
+period is a local calendar week starting Monday; weekStartsOn uses Sunday=0
+through Saturday=6. The weekly contractual target on the arrangement is not
+an overtime threshold.
+
+### Threshold, category and eligibility
+
+| Property         | Meaning                                                                                                       |
+| ---------------- | ------------------------------------------------------------------------------------------------------------- |
+| thresholdMinutes | Nonnegative exact minutes, or 'planned' for published active union in that bucket                             |
+| count            | Categories that consume threshold capacity; defaults to active work                                           |
+| eligible         | Categories allowed to receive overtime; defaults to active work, intersected with count                       |
+| countOnlyOrder   | 'first' (default) reserves quota for counted-but-ineligible time; 'chronological' counts it in interval order |
+| tiers            | Optional increasing cumulative allocated-overtime limits and a final unlimited tier                           |
+
+Selections use { category, codes? }. Supported categories are work, standby,
+paid-break, unpaid-break, paid-leave, unpaid-leave, paid-absence and
+unpaid-absence. Codes select any matching authored attribution or effective
+policy window label. Leave/absence uses its explicit reason code. Omit codes
+to select the whole category. Eligibility applies only to counted time;
+explicit eligible categories must appear in count. An empty eligible list
+allows time to count without ever allocating overtime under that rule.
+
+For example, paid breaks count and can themselves earn overtime:
+
+```ts
+dailyOvertime: {
+  thresholdMinutes: 480,
+  count: [{ category: 'work' }, { category: 'paid-break' }],
+  eligible: [{ category: 'work' }, { category: 'paid-break' }],
+}
+```
+
+Alternatively, leave eligible omitted to count paid breaks without making the
+break itself overtime. Use a paid-leave selector with codes to count only
+certain approved leave types. Count-only-first avoids accidental differences
+from the placement of leave; chronological mode deliberately allows those
+differences. Neither changes workedMs or creditedMs.
+
+A planned threshold uses the complete union of published active planned
+intervals excluding planned breaks. Standby plans are separate. With no
+published active work in the bucket the planned threshold is zero, so all
+qualifying time is excess. Do not use planned thresholds for flexible workers
+unless that is the intended contract.
+
+### Longer periods and tiers
+
+```ts
+periodOvertime: {
+  thresholdMinutes: 4800,
+  period: { kind: 'fixed-weeks', weeks: 2, anchorDate: '2026-12-07' },
+  tiers: [
+    { code: 'ot-first-two', upToMinutes: 120 },
+    { code: 'ot-after-two' },
+  ],
+}
+```
+
+Supported period boundaries: local week, local calendar month, or anchored
+1–52 whole-week blocks. Fixed blocks extend in both directions from the
+anchor date, which is their first local day. Use { kind: 'month' } with a
+fixed monthly limit or a planned threshold, not a nominal 30-day duration.
+Month and fixed-week boundaries follow IANA local dates, including offset
+changes. weekStartsOn is used only for ordinary calendar weeks.
+
+Tiers use cumulative overtime allocated by that rule in that bucket, not
+total attendance. Codes are quantity labels; map them to actual rates in
+the host. Every finite limit must increase, and the last tier has no
+upToMinutes. Daily tiers reset each day; longer-period tiers reset with
+their period. A code reused across rules intentionally aggregates its
+quantities. There is no implicit premium multiplier.
+
+### Explicit overtime and rule order
+
+To recognize authored overtime, configure:
+
+```ts
+designatedOvertime: { codes: ['approved-extra-duty'], tierCode: 'manual-ot' }
+```
+
+Actual active records carrying one of these classificationCodes are designated
+overtime even below a threshold. Clock-window labels do not designate work;
+the code must come from recorded evidence. Designation bypasses both
+automatic counters and has highest precedence. The host controls who may
+record these codes.
+
+For every reconciled physical instant in an engagement:
+
+1. Prefer active work, then unambiguous approved exception, then agreed break,
+   then standby. Independent physical views remain available, but only the
+   winning category may enter the overtime rules. Disputed breaks do not count.
+2. Allocate designated overtime first. Apply the daily threshold to the
+   selected remaining time, reserving count-only quota when configured.
+3. Remove actually allocated daily overtime before evaluating the
+   longer-period rule. Count-only daily excess is not daily overtime and may
+   still be counted by the period rule.
+4. Allocate any named tiers chronologically within each rule's overtime.
+   Clip reports only after using all relevant counting-period evidence.
+
+There is one daily rule and one longer-period rule. The rules are bounded,
+deterministic operations, not an arbitrary valuation-script graph. Combined
+premium-tier decisions across multiple separate rules, independent legal
+rate eligibility and monetary calculations are host responsibilities.
+
+### Read overtime results
+
+- regularMs, unclassifiedMs and workedOvertimeMs partition active workedMs.
+- dailyOvertimeMs, periodOvertimeMs and designatedOvertimeMs partition
+  overtimeMs, which may include eligible nonwork categories.
+- overtimeByCategory partitions overtimeMs by the selected physical category.
+- overtimeByTier contains named allocated quantities; unlabeled overtime
+  remains in the rule/category totals.
+- Detailed WorkEntry intervals retain kind, quantityMs, creditedMs, timeClass
+  and optional overtimeTier. An eligible paid break can have an overtime
+  class without becoming active work. Non-overtime nonwork entries retain
+  null timeClass.
+
+Overtime is a classification of existing quantities. Never add it to
+workedMs or creditedMs as extra elapsed time.
+
+Both pure calculations and facade reports require complete applicable
+counting periods before clipping. Inserting a relevant future plan or
+count-only leave can change an earlier report and makes its review stale.
+Changing the longer-period rule, boundary, applicable calendar or zone
+inside a counting period produces a blocking period-policy-conflict issue.
+The calculation retains provisional quantities; resolve the transition
+before using them as a reviewed contractual result.
 
 ## Person-level physical quantities
 
@@ -320,7 +460,7 @@ const result = await workforce.query({
 ```
 
 rawFilters narrows displayed facts only; classification always uses complete
-selected engagements. Never reset weekly thresholds by prefiltering locations.
+selected engagements. Never reset counting-period thresholds by prefiltering locations.
 Accounting entries retain activity/location attribution; dimensional work totals
 can overlap. Include entries when detailed attribution is needed. summarize,
 summarizePeople and composed queries without entries aggregate through the same quantity

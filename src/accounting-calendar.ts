@@ -6,6 +6,7 @@ import type {
   WorkCalendar,
   WorkFacts,
   WorkTimePolicy,
+  OvertimePeriod,
 } from './model.js';
 import { WorkforceError } from './errors.js';
 import { localDateTimeAt, resolveLocalDateTime, timeZoneTransitionBoundaries } from './time.js';
@@ -13,6 +14,7 @@ import { arrangementRange, compareText } from './accounting-context.js';
 import type { FactGroup } from './accounting-context.js';
 import { overlap } from './accounting-sweep.js';
 import type { AccountingDates } from './accounting-dates.js';
+import { compileOvertime, periodRuleKey, type CompiledOvertime } from './overtime-policy.js';
 
 export interface CalendarSegment extends Interval {
   readonly arrangementIndex?: number;
@@ -23,15 +25,18 @@ export interface CalendarSegment extends Interval {
   readonly problems: readonly string[];
   /** Ordinals are local to this calendar template, including distinct zones. */
   readonly dayIndex: number;
-  readonly weekIndex: number;
-  readonly dailyLimitMs: number;
-  readonly weeklyLimitMs: number;
+  readonly periodIndex: number;
+  readonly overtime?: CompiledOvertime;
 }
 export interface PreparedCalendar {
   readonly segments: readonly CalendarSegment[];
   readonly cuts: readonly number[];
   readonly dayCount: number;
-  readonly weekCount: number;
+  readonly periodCount: number;
+  readonly plannedDaily: boolean;
+  readonly plannedPeriod: boolean;
+  readonly countOnlyDailyFirst: boolean;
+  readonly countOnlyPeriodFirst: boolean;
 }
 interface DayFragment extends Interval {
   readonly arrangement: WorkArrangement;
@@ -53,7 +58,8 @@ export class CalendarIndex {
   readonly calendars: Map<string, WorkCalendar>;
   private readonly templates = new Map<string, PreparedCalendar>();
   private readonly cuts = new Map<string, readonly number[]>();
-  private readonly checkedPolicies = new Set<string>();
+  private readonly compiled = new Map<string, CompiledOvertime>();
+  private readonly periodKeys = new Map<string, string>();
   private readonly checkedCalendars = new Set<string>();
 
   constructor(
@@ -95,14 +101,8 @@ export class CalendarIndex {
   }
 
   check(policy: WorkTimePolicy | undefined, calendar: WorkCalendar | undefined): void {
-    if (policy && !this.checkedPolicies.has(policy.id)) {
-      const thresholds = [policy.dailyThresholdMinutes, policy.weeklyThresholdMinutes];
+    if (policy && !this.compiled.has(policy.id)) {
       if (
-        thresholds.some(
-          (value) =>
-            value !== undefined &&
-            (!Number.isFinite(value) || value < 0 || !Number.isSafeInteger(value * 60_000)),
-        ) ||
         !Number.isInteger(policy.weekStartsOn) ||
         policy.weekStartsOn < 0 ||
         policy.weekStartsOn > 6 ||
@@ -112,7 +112,7 @@ export class CalendarIndex {
       ) {
         throw new WorkforceError(
           'INVALID_POLICY',
-          'Thresholds and tolerances must be nonnegative millisecond-exact durations; weekStartsOn must be zero through six.',
+          'Lateness tolerance must be nonnegative exact minutes; weekStartsOn must be zero through six.',
         );
       }
       for (const window of policy.windows) {
@@ -132,7 +132,10 @@ export class CalendarIndex {
           );
         }
       }
-      this.checkedPolicies.add(policy.id);
+      const compiled = compileOvertime(policy);
+      this.compiled.set(policy.id, compiled);
+      const periodKey = periodRuleKey(policy, compiled.period);
+      if (periodKey !== undefined) this.periodKeys.set(policy.id, periodKey);
     }
     if (calendar && !this.checkedCalendars.has(calendar.id)) {
       if (
@@ -148,6 +151,13 @@ export class CalendarIndex {
       }
       this.checkedCalendars.add(calendar.id);
     }
+  }
+
+  overtime(policy: WorkTimePolicy | undefined): CompiledOvertime | undefined {
+    return policy && this.compiled.get(policy.id);
+  }
+  periodKey(policy: WorkTimePolicy): string {
+    return this.periodKeys.get(policy.id)!;
   }
 
   dayCuts(date: LocalDate, zone: string, policy: WorkTimePolicy | undefined): readonly number[] {
@@ -241,7 +251,12 @@ function buildCalendar(
   const active = new Set<DayFragment>();
   const segments: CalendarSegment[] = [];
   const dayIndices = new Map<string, number>();
-  const weekIndices = new Map<string, number>();
+  const periodIndices = new Map<string, number>();
+  let plannedDaily = false,
+    plannedPeriod = false,
+    countOnlyDailyFirst = false,
+    countOnlyPeriodFirst = false;
+  const defaultWeek: OvertimePeriod = { kind: 'week' };
   function ordinal(indices: Map<string, number>, key: string): number {
     let value = indices.get(key);
     if (value === undefined) {
@@ -299,6 +314,25 @@ function buildCalendar(
       }
       codes.sort(compareText);
     }
+    const overtime = index.overtime(policy);
+    if (overtime?.daily?.planned) plannedDaily = true;
+    if (overtime?.period?.planned) plannedPeriod = true;
+    if (overtime?.daily?.countOnlyFirst) countOnlyDailyFirst = true;
+    if (overtime?.period?.countOnlyFirst) countOnlyPeriodFirst = true;
+    const period = policy?.periodOvertime
+      ? (policy.periodOvertime.period ?? defaultWeek)
+      : undefined;
+    const periodIndex =
+      arrangement && policy && period
+        ? ordinal(
+            periodIndices,
+            JSON.stringify([
+              arrangement.timeZone,
+              index.periodKey(policy),
+              index.dates.periodDates(localDate, policy.weekStartsOn, period).start,
+            ]),
+          )
+        : -1;
     const segment: CalendarSegment = {
       startMs,
       endMs,
@@ -309,29 +343,22 @@ function buildCalendar(
       codes: [...new Set(codes)],
       problems,
       dayIndex: ordinal(dayIndices, JSON.stringify([arrangement?.timeZone ?? 'UTC', localDate])),
-      weekIndex:
-        arrangement && policy
-          ? ordinal(
-              weekIndices,
-              JSON.stringify([
-                arrangement.timeZone,
-                index.dates.weekStart(localDate, policy.weekStartsOn),
-              ]),
-            )
-          : -1,
-      dailyLimitMs:
-        policy?.dailyThresholdMinutes === undefined
-          ? Infinity
-          : policy.dailyThresholdMinutes * 60_000,
-      weeklyLimitMs:
-        policy?.weeklyThresholdMinutes === undefined
-          ? Infinity
-          : policy.weeklyThresholdMinutes * 60_000,
+      periodIndex,
+      overtime,
     };
     segments.push(segment);
   }
   // Segments are contiguous and ordered; each boundary is needed only once.
   const cuts: number[] = [context.startMs];
   for (const segment of segments) cuts.push(segment.endMs);
-  return { segments, cuts, dayCount: dayIndices.size, weekCount: weekIndices.size };
+  return {
+    segments,
+    cuts,
+    dayCount: dayIndices.size,
+    periodCount: periodIndices.size,
+    plannedDaily,
+    plannedPeriod,
+    countOnlyDailyFirst,
+    countOnlyPeriodFirst,
+  };
 }

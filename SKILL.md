@@ -107,16 +107,47 @@ policy thresholds ending in Minutes use minutes.
   are reported separately. WorkEntry.paid null does not mean unpaid.
 - creditedMs is workedMs + creditedBreakMs + paidLeaveMs + paidAbsenceMs.
   Do not equate it to legal payable time or multiply it by one rate blindly.
-  Built-in daily and weekly overtime classify active work only. Rates,
-  partial-pay percentages and other time-valuation rules remain host-owned.
+  Overtime defaults to active work; use explicit category count and eligibility
+  selections for other time. Rates, partial-pay percentages and legal
+  compliance remain host-owned.
 - weeklyTargetMinutes is optional contractual target metadata, not a
-  daily/weekly threshold or schedule mode. Published plans always establish
+  overtime threshold or schedule mode. Published plans always establish
   expected active work. Do not manufacture absence from a weekly target.
 - No resolved policy means unclassified worked time, not assumed regular or
   statutory overtime. The host configures policy and rates.
 - Roster dates identify authored duty occurrences; they are not always the
   physical start date. Use explicit overnight day offsets when authoring
   recurring segments.
+
+## Configure the smallest correct overtime policy
+
+For ordinary active-work daily and weekly thresholds:
+
+```ts
+dailyOvertime: { thresholdMinutes: 480 },
+periodOvertime: { thresholdMinutes: 2400 },
+```
+
+Omit a rule when it is not needed. The longer rule defaults to a Monday-start
+week. Use thresholdMinutes: 'planned' for the complete published active plan
+in the bucket; no published plan means zero planned threshold. Use month or
+anchored fixed-weeks period only when the organization's policy requires it.
+
+For counted leave that cannot itself earn overtime, add its category/reason
+to count and keep eligible as work. Count-only time consumes quota first by
+default regardless of placement; chronological is an explicit alternative.
+For paid breaks eligible for overtime, include paid-break in both count and
+eligible. This is independent of creditPaidBreaks. The same physical instant
+is valued once; designated actual record codes take precedence, then daily
+allocation, then remaining longer-period allocation. Named tier codes are
+quantities, never rates.
+
+For output, workedOvertimeMs is active-work overtime, while overtimeMs
+includes all eligible categories. Daily/period/designated totals partition
+overtimeMs. Do not add overtime to physical or credited hours. Read detailed
+entries and category/tier totals for host valuation. All relevant counting
+period evidence, including later plans or count-only leave, can change a
+partial report and its freshness. See [API.md](API.md#configure-overtime).
 
 ## Reports and review
 
@@ -133,7 +164,7 @@ const result = await workforce.query({
 ```
 
 rawFilters narrows displayed facts only, not the accounting context.
-Never prefilter work by activity or branch and reset daily/weekly thresholds.
+Never prefilter work by activity or branch and reset counting-period thresholds.
 Use summarizePeople for elapsed work across engagements; contractual
 summaries and dimensional totals are not additive across overlaps.
 

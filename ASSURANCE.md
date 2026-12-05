@@ -8,7 +8,9 @@ remains undecided. Passing tests does not authorize a merge or a package release
 Run npm run check to type-check, build and execute the test corpus. It includes:
 
 - Independent fixed-result accounting scenarios and a deterministic
-  minute-resolution oracle for physical union and daily-first weekly thresholds.
+  minute-resolution oracles for physical union, daily-first thresholds and 120 combinations of advanced valuation.
+- Count-only-first and chronological ordering, selected categories and codes, planned
+  thresholds, designated overtime, tier splits, longer calendar periods and review freshness.
 - Interval algebra, overnight work, recurrence anchors, local calendar boundaries,
   daylight-saving gaps/folds and non-hour transitions.
 - Scoped storage selectors, pagination, record revision conflicts, interrupted

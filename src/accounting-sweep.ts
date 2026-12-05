@@ -59,6 +59,11 @@ export class ActiveSpans implements Iterable<TimeSpan> {
       this.size = 0;
     }
   }
+  protected clear(): void {
+    this.first = undefined;
+    this.multiple = undefined;
+    this.size = 0;
+  }
   /** Stable output copies the native Set directly, without a generator per source. */
   snapshot(): readonly TimeSpan[] {
     return this.multiple ? [...this.multiple] : this.first ? [this.first] : EMPTY_SPANS;
@@ -72,7 +77,7 @@ export class ActiveSpans implements Iterable<TimeSpan> {
  * contributions retain the same active-set semantics and a separate end cursor.
  */
 class SpanLane extends ActiveSpans {
-  private readonly starts: readonly TimeSpan[];
+  readonly starts: readonly TimeSpan[];
   private readonly ends: readonly TimeSpan[];
   private readonly disjoint: boolean;
   private startIndex = 0;
@@ -104,6 +109,12 @@ class SpanLane extends ActiveSpans {
     }
     this.disjoint = disjoint;
     this.ends = endOrdered ? this.starts : [...this.starts].sort((a, b) => a.endMs - b.endMs);
+    this.nextMs = this.starts[0]?.startMs ?? Infinity;
+  }
+  reset(): void {
+    this.clear();
+    this.startIndex = 0;
+    this.endIndex = 0;
     this.nextMs = this.starts[0]?.startMs ?? Infinity;
   }
   advance(atMs: number): void {
@@ -168,6 +179,24 @@ export class TimeSweep implements ActiveTimeSlice {
     this.expected = new SpanLane(streams.expected);
     this.exceptions = new SpanLane(streams.exception);
     this.cut = cuts[0] ?? Infinity;
+    this.nextMs = Math.min(
+      this.work.nextMs,
+      this.standby.nextMs,
+      this.breaks.nextMs,
+      this.expected.nextMs,
+      this.exceptions.nextMs,
+      this.cut,
+    );
+  }
+  /** Reuse the prepared chronological lanes for dependent valuation passes. */
+  reset(): void {
+    this.work.reset();
+    this.standby.reset();
+    this.breaks.reset();
+    this.expected.reset();
+    this.exceptions.reset();
+    this.cutIndex = 0;
+    this.cut = this.cuts[0] ?? Infinity;
     this.nextMs = Math.min(
       this.work.nextMs,
       this.standby.nextMs,

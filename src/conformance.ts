@@ -676,7 +676,15 @@ export async function runWorkforceStoreConformance(
         const policy = await w.policies.create({
           commandId: 'policy',
           id: 'policy',
-          dailyThresholdMinutes: 180,
+          dailyOvertime: { thresholdMinutes: 180 },
+          periodOvertime: {
+            thresholdMinutes: 180,
+            period: { kind: 'fixed-weeks', weeks: 2, anchorDate: DATE },
+            count: [{ category: 'work' }, { category: 'paid-absence' }],
+            eligible: [{ category: 'work' }],
+            tiers: [{ code: 'contract-extra', upToMinutes: 60 }, { code: 'contract-extra-rest' }],
+          },
+          designatedOvertime: { codes: ['manual-ot'], tierCode: 'manual' },
           creditPaidBreaks: false,
         });
         const arrangement = await w.arrangements.create({
@@ -779,6 +787,13 @@ export async function runWorkforceStoreConformance(
         const first = review.snapshot.summaries.find(
           (value) => value.engagementId === arrangement.engagementId,
         )!;
+        equal(first.periodOvertimeMs, HOUR, 'Later paid absence consumes the longer-period quota.');
+        equal(
+          first.workedOvertimeMs,
+          2 * HOUR,
+          'Active overtime combines daily and period allocations.',
+        );
+        equal(first.overtimeByTier['contract-extra'], HOUR, 'Named tier retained in review.');
         equal(first.weeklyTargetMinutes, 2400, 'Weekly target is a scalar persisted value.');
         equal(first.plannedStandbyMs, 2 * HOUR, 'Planned standby quantity.');
         equal(first.standbyMs, 2 * HOUR, 'Observed standby quantity.');

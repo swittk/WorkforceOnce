@@ -29,8 +29,12 @@ function calculate(input, q = selected) {
   });
 }
 function configured(extra = {}) {
-  const input = facts(extra, { dailyThresholdMinutes: 180 });
-  input.policies.push({ ...input.policies[0], id: 'policy-b', dailyThresholdMinutes: 120 });
+  const input = facts(extra, { dailyOvertime: { thresholdMinutes: 180 } });
+  input.policies.push({
+    ...input.policies[0],
+    id: 'policy-b',
+    dailyOvertime: { thresholdMinutes: 120 },
+  });
   input.arrangements.push({
     ...input.arrangements[0],
     id: 'arrangement-b',
@@ -169,7 +173,7 @@ test('triple concurrency counts overlap once, clips to requested period, and doe
   // History used to classify a counting week must not leak into the report's physical quantities.
   const weekly = facts(
     { records: [actual('a', 0, 4), actual('b', 1, 5, ownerB)] },
-    { weeklyThresholdMinutes: 60 },
+    { periodOvertime: { thresholdMinutes: 60 } },
   );
   const clipped = calculate(weekly, query(hour(6), hour(8)));
   assert.equal(clipped.personSummaries[0].workedMs, 0);

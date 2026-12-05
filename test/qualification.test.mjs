@@ -63,7 +63,7 @@ test('unpaid break separates presence from work and expected time', () => {
 test('credited paid break never creates physical work or daily overtime', () => {
   const input = facts(
     { records: [record('actual', start, finish, { breaks: [{ ...lunch, paid: true }] })] },
-    { creditPaidBreaks: true, dailyThresholdMinutes: 480 },
+    { creditPaidBreaks: true, dailyOvertime: { thresholdMinutes: 480 } },
   );
   assertHours(summary(calculate(input)), {
     workedMs: 8,
@@ -145,7 +145,7 @@ test('work outside the plan is not automatically overtime', () => {
       assignments: [assignment('plan', start, MONDAY + 12 * HOUR)],
       records: [record('actual', start, MONDAY + 14 * HOUR)],
     },
-    { dailyThresholdMinutes: 480 },
+    { dailyOvertime: { thresholdMinutes: 480 } },
   );
   assertHours(summary(calculate(input)), {
     plannedWorkMs: 4,
@@ -163,7 +163,7 @@ test('unscheduled work under an unrestricted arrangement remains ordinary work',
     workedMs: 6,
     regularMs: 6,
     dailyOvertimeMs: 0,
-    weeklyOvertimeMs: 0,
+    periodOvertimeMs: 0,
   });
 });
 
@@ -260,7 +260,7 @@ test('daily overtime allocates the last eligible hours', () => {
   const result = calculate(
     facts(
       { records: [record('actual', start, start + 10 * HOUR)] },
-      { dailyThresholdMinutes: 480 },
+      { dailyOvertime: { thresholdMinutes: 480 } },
     ),
   );
   assertHours(summary(result), { workedMs: 10, regularMs: 8, dailyOvertimeMs: 2 });
@@ -276,12 +276,17 @@ test('daily-first weekly accounting does not assess daily overtime twice', () =>
   }
   assertHours(
     summary(
-      calculate(facts({ records }, { dailyThresholdMinutes: 480, weeklyThresholdMinutes: 2400 })),
+      calculate(
+        facts(
+          { records },
+          { dailyOvertime: { thresholdMinutes: 480 }, periodOvertime: { thresholdMinutes: 2400 } },
+        ),
+      ),
     ),
     {
       workedMs: 45,
       dailyOvertimeMs: 8,
-      weeklyOvertimeMs: 0,
+      periodOvertimeMs: 0,
       regularMs: 37,
     },
   );
@@ -295,12 +300,17 @@ test('weekly overtime consumes only ordinary time remaining after each day', () 
   }
   assertHours(
     summary(
-      calculate(facts({ records }, { dailyThresholdMinutes: 480, weeklyThresholdMinutes: 2400 })),
+      calculate(
+        facts(
+          { records },
+          { dailyOvertime: { thresholdMinutes: 480 }, periodOvertime: { thresholdMinutes: 2400 } },
+        ),
+      ),
     ),
     {
       workedMs: 54,
       dailyOvertimeMs: 6,
-      weeklyOvertimeMs: 8,
+      periodOvertimeMs: 8,
       regularMs: 40,
     },
   );
@@ -312,7 +322,7 @@ test('partial-week report uses earlier context before clipping', () => {
     const begin = start + day * DAY;
     records.push(record('day-' + day, begin, begin + (day === 4 ? 5 : 10) * HOUR));
   }
-  const input = facts({ records }, { weeklyThresholdMinutes: 2400 });
+  const input = facts({ records }, { periodOvertime: { thresholdMinutes: 2400 } });
   const friday = query(MONDAY + 4 * DAY, MONDAY + 5 * DAY);
   const context = requiredContext({
     query: friday,
@@ -323,7 +333,7 @@ test('partial-week report uses earlier context before clipping', () => {
   assertHours(summary(calculate(input, friday)), {
     workedMs: 5,
     regularMs: 0,
-    weeklyOvertimeMs: 5,
+    periodOvertimeMs: 5,
   });
   assert.throws(
     () => calculateWork({ facts: input, query: friday, context: friday }),
@@ -338,16 +348,16 @@ test('earlier-week correction changes later accounting without editing later rec
     const begin = start + day * DAY;
     records.push(record('day-' + day, begin, begin + (day === 4 ? 5 : 10) * HOUR));
   }
-  const input = facts({ records }, { weeklyThresholdMinutes: 2400 });
+  const input = facts({ records }, { periodOvertime: { thresholdMinutes: 2400 } });
   const friday = query(MONDAY + 4 * DAY, MONDAY + 5 * DAY);
-  assert.equal(summary(calculate(input, friday)).weeklyOvertimeMs, 5 * HOUR);
+  assert.equal(summary(calculate(input, friday)).periodOvertimeMs, 5 * HOUR);
   const corrected = facts(
     {
       records: [{ ...monday, revision: 2, endMs: monday.endMs - 2 * HOUR }, ...records.slice(1)],
     },
-    { weeklyThresholdMinutes: 2400 },
+    { periodOvertime: { thresholdMinutes: 2400 } },
   );
-  assert.equal(summary(calculate(corrected, friday)).weeklyOvertimeMs, 3 * HOUR);
+  assert.equal(summary(calculate(corrected, friday)).periodOvertimeMs, 3 * HOUR);
 });
 
 test('overnight work follows physical holiday boundaries and retains roster attribution', () => {
@@ -428,8 +438,12 @@ test('time-window labels are additive dimensions, not additional physical time',
 });
 
 test('midweek weekly-policy changes conflict instead of resetting accumulated hours', () => {
-  const initial = facts({}, { weeklyThresholdMinutes: 2400 });
-  const nextPolicy = { ...initial.policies[0], id: 'next-policy', weeklyThresholdMinutes: 1800 };
+  const initial = facts({}, { periodOvertime: { thresholdMinutes: 2400 } });
+  const nextPolicy = {
+    ...initial.policies[0],
+    id: 'next-policy',
+    periodOvertime: { thresholdMinutes: 1800 },
+  };
   const first = { ...initial.arrangements[0], effectiveTo: '2026-12-10' };
   const second = {
     ...first,
@@ -450,7 +464,7 @@ test('midweek weekly-policy changes conflict instead of resetting accumulated ho
   const result = calculate(input);
   assert.ok(
     result.issues.some(
-      (issue) => issue.code === 'weekly-policy-conflict' && issue.severity === 'blocking',
+      (issue) => issue.code === 'period-policy-conflict' && issue.severity === 'blocking',
     ),
   );
 });
@@ -612,14 +626,17 @@ test('independent minute oracle verifies conservation and daily-first weekly cla
       calculate(
         facts(
           { records },
-          { dailyThresholdMinutes: dailyLimit, weeklyThresholdMinutes: weeklyLimit },
+          {
+            dailyOvertime: { thresholdMinutes: dailyLimit },
+            periodOvertime: { thresholdMinutes: weeklyLimit },
+          },
         ),
       ),
     );
     assert.equal(total.workedMs, expectedWork * MINUTE, 'worked sample ' + sample);
     assert.equal(total.dailyOvertimeMs, expectedDaily * MINUTE, 'daily sample ' + sample);
-    assert.equal(total.weeklyOvertimeMs, expectedWeekly * MINUTE, 'weekly sample ' + sample);
+    assert.equal(total.periodOvertimeMs, expectedWeekly * MINUTE, 'weekly sample ' + sample);
     assert.equal(total.regularMs, expectedRegular * MINUTE, 'regular sample ' + sample);
-    assert.equal(total.regularMs + total.dailyOvertimeMs + total.weeklyOvertimeMs, total.workedMs);
+    assert.equal(total.regularMs + total.dailyOvertimeMs + total.periodOvertimeMs, total.workedMs);
   }
 });

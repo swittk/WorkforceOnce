@@ -34,8 +34,11 @@ async function basicPolicy(w, people = ['a'], weeklyThresholdMinutes) {
   await w.policies.create({
     commandId: 'policy',
     id: 'policy',
-    weeklyThresholdMinutes,
-    dailyThresholdMinutes: 480,
+    periodOvertime:
+      weeklyThresholdMinutes === undefined
+        ? undefined
+        : { thresholdMinutes: weeklyThresholdMinutes },
+    dailyOvertime: { thresholdMinutes: 480 },
   });
   for (const personId of people)
     await w.arrangements.create({
@@ -511,9 +514,9 @@ test('combined query raw location selectors do not reset weekly overtime history
   assert.deepEqual(combined.attendance, onlyRaw.attendance);
   assert.equal(combined.assignments.length, 1);
   assert.equal(combined.attendance.length, 1);
-  assert.equal(combined.summaries[0].weeklyOvertimeMs, 4 * HOUR);
+  assert.equal(combined.summaries[0].periodOvertimeMs, 4 * HOUR);
   assert.deepEqual(combined.summaries, await w.time.summarize(period(1)));
-  assert.equal(combined.entries[0].timeClass, 'weekly-overtime');
+  assert.equal(combined.entries[0].timeClass, 'period-overtime');
   const indexed = await w.assignments.find({ locationIds: ['two'], states: ['published'] });
   assert.equal(indexed.items[0].id, 'tuesday');
   await w.assignments.cancel({

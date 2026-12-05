@@ -185,7 +185,11 @@ test('a correction validates any newly attached assignment identity, owner and r
 
 async function reviewSetup(store = createMemoryStore()) {
   const runner = createRunner({ store, scopeId: 'example', clock: () => start + 12 * HOUR });
-  const initial = facts({}, { dailyThresholdMinutes: 480, weeklyThresholdMinutes: 2400 }, {});
+  const initial = facts(
+    {},
+    { dailyOvertime: { thresholdMinutes: 480 }, periodOvertime: { thresholdMinutes: 2400 } },
+    {},
+  );
   for (const table of ['calendars', 'policies', 'arrangements']) {
     for (const entity of initial[table]) {
       const { scopeId, revision, createdAtMs, updatedAtMs, ...value } = entity;
@@ -285,7 +289,7 @@ test('policy revisions make an approval stale even when the attendance revision 
     id,
     expectedRevision: revision,
     reason: 'Changed accounting threshold',
-    value: { ...value, dailyThresholdMinutes: 600 },
+    value: { ...value, dailyOvertime: { thresholdMinutes: 600 } },
   });
   const status = await reviews.status('review');
   assert.equal(status.stale, true);

@@ -51,8 +51,8 @@ test('one physical slice retains identical attribution across regular and overti
       ],
     },
     {
-      dailyThresholdMinutes: 360,
-      weeklyThresholdMinutes: 240,
+      dailyOvertime: { thresholdMinutes: 360 },
+      periodOvertime: { thresholdMinutes: 240 },
       windows: [{ code: 'window', startMinute: 480, endMinute: 1080 }],
     },
   );
@@ -60,7 +60,7 @@ test('one physical slice retains identical attribution across regular and overti
   const summary = result.summaries[0];
   assert.equal(summary.workedMs, 10 * HOUR);
   assert.equal(summary.regularMs, 4 * HOUR);
-  assert.equal(summary.weeklyOvertimeMs, 2 * HOUR);
+  assert.equal(summary.periodOvertimeMs, 2 * HOUR);
   assert.equal(summary.dailyOvertimeMs, 4 * HOUR);
   assert.deepEqual({ ...summary.byCode }, { clinic: 10 * HOUR, window: 10 * HOUR });
   assert.deepEqual({ ...summary.byActivity }, { opd: 10 * HOUR });
@@ -121,7 +121,11 @@ test('quantity-only results agree with complete accounting for conflicting evide
         },
       ],
     },
-    { dailyThresholdMinutes: 360, weeklyThresholdMinutes: 240, creditPaidBreaks: true },
+    {
+      dailyOvertime: { thresholdMinutes: 360 },
+      periodOvertime: { thresholdMinutes: 240 },
+      creditPaidBreaks: true,
+    },
   );
   input.arrangements.push({
     ...input.arrangements[0],

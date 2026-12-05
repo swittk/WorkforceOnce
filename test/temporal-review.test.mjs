@@ -35,7 +35,7 @@ function facts({ records, start = '2026-12-06T22:00Z', end = '2026-12-07T06:00Z'
     policies: [
       {
         ...entity('policy'),
-        dailyThresholdMinutes: 480,
+        dailyOvertime: { thresholdMinutes: 480 },
         weekStartsOn: 1,
         creditPaidBreaks: false,
         latenessToleranceMinutes: 30,

@@ -127,7 +127,7 @@ are partial patches. Corrections require a reason.
 - **Activity:** a reusable kind of work, such as clinic, ward duty or
   administration. It can provide default shift segments and labels.
 - **Calendar:** which local dates are working days, rest days or holidays.
-- **Policy:** how working time is classified, including daily/weekly overtime,
+- **Policy:** how working time is classified, including daily or longer-period overtime,
   and clock-window labels. Paid breaks receive time credit by default; an
   exceptional policy can exclude them from that specific total.
 - **Engagement:** an independent working relationship with its own accounting
@@ -152,7 +152,7 @@ are partial patches. Corrections require a reason.
 - Actual overlapping work counts once per engagement. Worked time excludes
   breaks. Mark a break paid or unpaid explicitly; a paid break normally
   contributes to credited time, not worked time. Standby is a separate
-  planned/observed quantity. Daily overtime is removed before weekly overtime.
+  planned/observed quantity. Daily overtime is removed before longer-period overtime.
 - `time.summarize` returns one result per person/engagement. For a person's
   elapsed time across engagements, use `time.summarizePeople`. Activity, code
   and location subtotals may overlap. Do not add them as elapsed hours.
@@ -160,7 +160,7 @@ are partial patches. Corrections require a reason.
   breaks and approved paid leave/absence without crediting an instant twice.
   It is not a wage. `unclassifiedMs` is worked time without a resolved policy.
 - A weekly target describes contracted hours; it never creates assignments,
-  absences or overtime on its own. Choose daily/weekly thresholds separately.
+  absences or overtime on its own. Choose overtime thresholds separately.
 - For duty-count comparisons use `plannedDutyCount` and `attendedDutyCount`.
   The latter includes observed standby. `workedDutyCount` counts duties with
   positive active work only; neither observed count certifies full completion.
@@ -183,8 +183,9 @@ For an observed 08:00–17:00 shift with a one-hour break:
 Values are shown in hours here; the API returns milliseconds. The optional
 policy override changes only the credit total, never the recorded paid status
 or overtime basis. The default works even before a policy is configured.
-Daily/weekly overtime classifies active work only. This library is not a
-jurisdiction-specific time or payroll compliance engine.
+Overtime counts active work by default. The optional rules below can
+count or classify other categories independently of credited time. This
+library is not a jurisdiction-specific payroll compliance engine.
 
 A leave or absence record requires an explicit paid choice. Paid status and
 the reason code are independent; partial salary rates belong to compensation.
@@ -197,6 +198,47 @@ Standby may overlap actual work, so do not add them as elapsed person time.
 Use the active versus standby classification appropriate to the workflow,
 not the pay rate. See [API.md](API.md#calculation-and-review) for detailed
 quantity definitions.
+
+## Configure overtime only when needed
+
+The ordinary policy needs no HR rule vocabulary:
+
+```ts
+await workforce.policies.create({
+  commandId: 'policy-001',
+  id: 'standard-hours',
+  dailyOvertime: { thresholdMinutes: 480 },
+  periodOvertime: { thresholdMinutes: 2400 }, // weekly, Monday start by default
+});
+```
+
+Both rules count and classify active work by default. If an organization
+counts paid rest or selected leave toward overtime, configure the same
+rule explicitly:
+
+```ts
+const periodOvertime = {
+  thresholdMinutes: 2400,
+  count: [{ category: 'work' }, { category: 'paid-leave', codes: ['annual-leave'] }],
+  eligible: [{ category: 'work' }],
+} as const;
+```
+
+Eight hours of annual leave plus 36 hours of active work then produce four
+hours of active overtime, even if the leave occurs on Friday. The leave
+uses quota but is not itself overtime. Choose countOnlyOrder:
+'chronological' if the policy instead needs time consumed in event order.
+
+Use thresholdMinutes: 'planned' for overtime above published active hours;
+use period: { kind: 'month' } or an explicitly anchored fixed-weeks period
+for longer counting windows. Optional named tiers split allocated overtime
+into quantities for host-owned rates. See [API.md](API.md#configure-overtime)
+and [examples/valuation.mjs](examples/valuation.mjs).
+
+Read workedOvertimeMs for active-work overtime and overtimeMs for the total
+allocated across all eligible categories. Detailed entries retain their
+physical kind and optional overtimeTier. Overtime is a classification,
+not extra physical or credited time.
 
 ## Integration and storage
 

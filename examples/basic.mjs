@@ -17,8 +17,8 @@ await workforce.calendars.create({
 await workforce.policies.create({
   ...command(),
   id: 'policy',
-  dailyThresholdMinutes: 480,
-  weeklyThresholdMinutes: 2400,
+  dailyOvertime: { thresholdMinutes: 480 },
+  periodOvertime: { thresholdMinutes: 2400 },
   weekStartsOn: 1,
   latenessToleranceMinutes: 5,
   windows: [],

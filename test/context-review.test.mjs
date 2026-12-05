@@ -19,7 +19,7 @@ const week = { startMs: at('2026-12-07T00:00:00'), endMs: at('2026-12-14T00:00:0
 const summary = (result) => result.summaries.find((row) => row.engagementId === owner.engagementId);
 const hasConflict = (result) =>
   result.issues.some(
-    (issue) => issue.code === 'weekly-policy-conflict' && issue.severity === 'blocking',
+    (issue) => issue.code === 'period-policy-conflict' && issue.severity === 'blocking',
   );
 
 async function fixture() {
@@ -38,7 +38,7 @@ async function fixture() {
     overrides: {},
   });
   const commonPolicy = {
-    dailyThresholdMinutes: 480,
+    dailyOvertime: { thresholdMinutes: 480 },
     weekStartsOn: 1,
     creditPaidBreaks: false,
     latenessToleranceMinutes: 0,
@@ -48,7 +48,7 @@ async function fixture() {
     ...command('weekly-policy'),
     id: 'weekly-policy',
     ...commonPolicy,
-    weeklyThresholdMinutes: 600,
+    periodOvertime: { thresholdMinutes: 600 },
   });
   const successorPolicy = await workforce.policies.create({
     ...command('daily-policy'),

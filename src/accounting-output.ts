@@ -1,4 +1,11 @@
-import type { DayKind, Interval, WorkEntry, WorkIssue, WorkSummary } from './model.js';
+import type {
+  DayKind,
+  Interval,
+  TimeCategory,
+  WorkEntry,
+  WorkIssue,
+  WorkSummary,
+} from './model.js';
 import { compareText } from './accounting-context.js';
 import type { FactGroup } from './accounting-context.js';
 import type { CalendarSegment } from './accounting-calendar.js';
@@ -12,6 +19,8 @@ export type MutableSummary = { -readonly [K in keyof WorkSummary]: WorkSummary[K
   plannedDutiesByActivity: Record<string, number>;
   workedDutiesByActivity: Record<string, number>;
   attendedDutiesByActivity: Record<string, number>;
+  overtimeByCategory: Partial<Record<TimeCategory, number>>;
+  overtimeByTier: Record<string, number>;
 };
 export function emptySummary(group: FactGroup): MutableSummary {
   return {
@@ -24,7 +33,12 @@ export function emptySummary(group: FactGroup): MutableSummary {
     regularMs: 0,
     unclassifiedMs: 0,
     dailyOvertimeMs: 0,
-    weeklyOvertimeMs: 0,
+    periodOvertimeMs: 0,
+    designatedOvertimeMs: 0,
+    workedOvertimeMs: 0,
+    overtimeMs: 0,
+    overtimeByCategory: Object.create(null),
+    overtimeByTier: Object.create(null),
     breakMs: 0,
     paidBreakMs: 0,
     creditedBreakMs: 0,
@@ -118,6 +132,7 @@ export function makeEntry(
   timeClass: WorkEntry['timeClass'],
   paid: boolean | null,
   credited: boolean,
+  overtimeTier?: string,
 ): WorkEntry {
   const quantityMs = interval.endMs - interval.startMs;
   return {
@@ -126,6 +141,7 @@ export function makeEntry(
     engagementId: group.engagementId,
     kind,
     timeClass,
+    ...(overtimeTier === undefined ? {} : { overtimeTier }),
     quantityMs,
     creditedMs: credited ? quantityMs : 0,
     paid,
@@ -138,24 +154,15 @@ export function makeEntry(
   };
 }
 /** All output modes use the same quantity accounting. */
-export function addQuantity(
+export function addPhysicalQuantity(
   summary: MutableSummary,
-  kind: WorkEntry['kind'],
-  timeClass: WorkEntry['timeClass'],
+  kind: Exclude<WorkEntry['kind'], 'work'>,
   duration: number,
   creditedMs: number,
   paid: boolean | null,
-  dayKind: DayKind | null,
 ): void {
   summary.creditedMs += creditedMs;
-  if (kind === 'work') {
-    summary.workedMs += duration;
-    if (timeClass === 'daily-overtime') summary.dailyOvertimeMs += duration;
-    else if (timeClass === 'weekly-overtime') summary.weeklyOvertimeMs += duration;
-    else if (timeClass === 'unclassified') summary.unclassifiedMs += duration;
-    else summary.regularMs += duration;
-    if (dayKind !== null) summary.byDayKind[dayKind] += duration;
-  } else if (kind === 'break') {
+  if (kind === 'break') {
     summary.breakMs += duration;
     if (paid === true) summary.paidBreakMs += duration;
     else if (paid === null) summary.disputedBreakMs += duration;

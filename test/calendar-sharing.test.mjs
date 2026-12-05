@@ -61,8 +61,8 @@ test('shared calendar metadata preserves each arrangement identity and independe
   const input = facts(
     {},
     {
-      dailyThresholdMinutes: 240,
-      weeklyThresholdMinutes: 1200,
+      dailyOvertime: { thresholdMinutes: 240 },
+      periodOvertime: { thresholdMinutes: 1200 },
       windows: [{ code: 'morning', startMinute: 480, endMinute: 720 }],
     },
     { timeZone: zone, calendarId: 'missing-calendar' },
@@ -116,8 +116,8 @@ test('shared dates respect fold windows, mixed fallback zones, partial arrangeme
   const input = facts(
     {},
     {
-      dailyThresholdMinutes: 120,
-      weeklyThresholdMinutes: 600,
+      dailyOvertime: { thresholdMinutes: 120 },
+      periodOvertime: { thresholdMinutes: 600 },
       windows: [{ code: 'night', startMinute: 90, endMinute: 150 }],
     },
     { timeZone: zone, effectiveFrom: '2026-10-01' },
@@ -146,7 +146,7 @@ test('shared dates respect fold windows, mixed fallback zones, partial arrangeme
   input.policies.push({
     ...input.policies[0],
     id: 'next-policy',
-    dailyThresholdMinutes: 180,
+    dailyOvertime: { thresholdMinutes: 180 },
     weekStartsOn: 0,
   });
   for (const personId of ['person-a', 'person-b', 'person-c', 'person-d', 'person-e']) {
@@ -180,7 +180,7 @@ test('shared dates respect fold windows, mixed fallback zones, partial arrangeme
 test('calendar reuse is local to a calculation, including changes to existing policy and calendar identities', () => {
   const date = '2026-12-07',
     zone = 'Asia/Bangkok';
-  const input = facts({}, { dailyThresholdMinutes: 240 }, { timeZone: zone });
+  const input = facts({}, { dailyOvertime: { thresholdMinutes: 240 } }, { timeZone: zone });
   input.arrangements.push({ ...input.arrangements[0], id: 'arrangement-b', personId: 'person-b' });
   for (const personId of ['person-a', 'person-b']) makeDay(input, personId, zone, date, 480, 840);
   const query = {
@@ -191,7 +191,7 @@ test('calendar reuse is local to a calculation, including changes to existing po
   const original = compareIndividual(input, query);
   const updated = {
     ...input,
-    policies: [{ ...input.policies[0], revision: 2, dailyThresholdMinutes: 300 }],
+    policies: [{ ...input.policies[0], revision: 2, dailyOvertime: { thresholdMinutes: 300 } }],
     calendars: [{ ...input.calendars[0], revision: 2, overrides: { [date]: { kind: 'holiday' } } }],
   };
   const changed = compareIndividual(updated, query);

@@ -67,16 +67,71 @@ export interface TimeWindow {
   readonly endMinute: number;
   readonly dayKinds?: readonly DayKind[];
 }
+/** Reconciled time categories. A physical instant enters overtime counting at most once. */
+export type TimeCategory =
+  | 'work'
+  | 'standby'
+  | 'paid-break'
+  | 'unpaid-break'
+  | 'paid-leave'
+  | 'unpaid-leave'
+  | 'paid-absence'
+  | 'unpaid-absence';
+
+/** Select a category, optionally restricted to any of the named attribution codes. */
+export interface TimeSelection {
+  readonly category: TimeCategory;
+  readonly codes?: readonly string[];
+}
+/** Cumulative allocated overtime limit (minutes); the final tier must have no limit. */
+export interface OvertimeTier {
+  readonly code: string;
+  readonly upToMinutes?: number;
+}
 /**
- * How to classify elapsed work and credit pauses. The host supplies the rules; this is not
- * statutory payroll policy.
+ * Classify counted time above a threshold. 'planned' uses the union of
+ * published active assignments (excluding breaks) in the complete bucket.
+ * Count and eligible both default to active work. Eligible is intersected
+ * with count; count-only time advances the threshold but cannot earn overtime.
  */
+export interface OvertimeRule {
+  readonly thresholdMinutes: number | 'planned';
+  readonly count?: readonly TimeSelection[];
+  readonly eligible?: readonly TimeSelection[];
+  /** Count-only time reserves threshold capacity first by default, or counts in chronological order. */
+  readonly countOnlyOrder?: 'first' | 'chronological';
+  readonly tiers?: readonly OvertimeTier[];
+}
+/** Local calendar week (default), calendar month, or anchored whole-week blocks. */
+export type OvertimePeriod =
+  | { readonly kind: 'week' }
+  | { readonly kind: 'month' }
+  | { readonly kind: 'fixed-weeks'; readonly weeks: number; readonly anchorDate: LocalDate };
+export interface PeriodOvertimeRule extends OvertimeRule {
+  /** Omit for a local calendar week. */
+  readonly period?: OvertimePeriod;
+}
+/** Authored work labels that bypass automatic thresholds, without double counting. */
+export interface DesignatedOvertime {
+  readonly codes: readonly string[];
+  readonly tierCode?: string;
+}
+export type TimeClass =
+  | 'regular'
+  | 'daily-overtime'
+  | 'period-overtime'
+  | 'designated-overtime'
+  | 'unclassified';
+
+/** Time quantities and overtime rules; no monetary rates or statutory defaults. */
 export interface WorkTimePolicy extends Entity {
-  /** Daily worked-time threshold, in minutes; omit for no daily overtime limit. */
-  readonly dailyThresholdMinutes?: number;
-  /** Weekly threshold on remaining non-daily-overtime work; omit for no weekly limit. */
-  readonly weeklyThresholdMinutes?: number;
-  /** Counting-week start: Sunday=0 through Saturday=6. */
+  /** Optional local-day overtime calculation. */
+  readonly dailyOvertime?: OvertimeRule;
+  /** Optional longer-period calculation, excluding time already allocated daily/designated overtime. */
+  readonly periodOvertime?: PeriodOvertimeRule;
+  /** Explicitly designated actual work, allocated before threshold calculations. */
+  readonly designatedOvertime?: DesignatedOvertime;
+  /** Calendar-week start: Sunday=0 through Saturday=6. Ignored for monthly or anchored blocks. */
   readonly weekStartsOn: number;
   /** Include undisputed paid breaks in credited time; defaults true on creation. Does not affect overtime. */
   readonly creditPaidBreaks: boolean;
@@ -243,7 +298,9 @@ export interface WorkEntry extends Interval {
   readonly personId: string;
   readonly engagementId: string;
   readonly kind: 'work' | 'standby' | 'break' | 'leave' | 'absence';
-  readonly timeClass: 'regular' | 'daily-overtime' | 'weekly-overtime' | 'unclassified' | null;
+  readonly timeClass: TimeClass | null;
+  /** Configured overtime quantity label, not a pay rate. */
+  readonly overtimeTier?: string;
   readonly quantityMs: number;
   readonly creditedMs: number;
   readonly dayKind: DayKind | null;
@@ -275,14 +332,24 @@ export interface WorkSummary {
    * double credit for overlaps. Not a wage, overtime basis or payroll entitlement.
    */
   readonly creditedMs: number;
-  /** Active worked time classified within configured daily and weekly thresholds. */
+  /** Active work not allocated overtime under a resolved policy. */
   readonly regularMs: number;
   /** Worked time without a resolved policy; never assume it is regular or overtime. */
   readonly unclassifiedMs: number;
-  /** Worked time above the daily threshold, removed before weekly classification. */
+  /** All time allocated by the daily rule (may include eligible nonwork categories). */
   readonly dailyOvertimeMs: number;
-  /** Remaining worked time above the weekly threshold; excludes daily overtime. */
-  readonly weeklyOvertimeMs: number;
+  /** All time allocated by the longer-period rule, excluding daily/designated overtime. */
+  readonly periodOvertimeMs: number;
+  /** Active work explicitly designated overtime by the configured authored labels. */
+  readonly designatedOvertimeMs: number;
+  /** Overtime allocated to active work, a subset of total overtime. */
+  readonly workedOvertimeMs: number;
+  /** All allocated overtime, counted once across rules and categories. */
+  readonly overtimeMs: number;
+  /** Allocated overtime by selected physical category. */
+  readonly overtimeByCategory: Readonly<Partial<Record<TimeCategory, number>>>;
+  /** Allocated overtime in configured named tiers; unlabeled overtime has no tier. */
+  readonly overtimeByTier: Readonly<Record<string, number>>;
   /** Observed break time, excluding simultaneous active work. */
   readonly breakMs: number;
   /** Observed break time with unambiguous paid status. */
@@ -345,7 +412,7 @@ export interface PersonWorkSummary {
   readonly overlappingWorkedMs: number;
 }
 /**
- * Requested reporting interval and people. Relevant complete local days/weeks are calculated before
+ * Requested reporting interval and people. Relevant complete local days/counting periods are calculated before
  * clipping to it.
  */
 export interface WorkQuery extends Interval {

@@ -92,7 +92,7 @@ export function timeResource(runner: Runner) {
   return {
     /**
      * Calculate detailed time entries, engagement and person summaries, discrepancies and exact
-     * input references. Uses complete relevant local days and weeks before report clipping.
+     * input references. Uses complete relevant local days and counting periods before report clipping.
      */
     calculate(query: WorkQuery) {
       return calculateFromStore(runner.session(), query);

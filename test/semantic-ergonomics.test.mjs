@@ -39,7 +39,7 @@ function calculate(input, period = day) {
       summary.workedMs,
       summary.regularMs +
         summary.dailyOvertimeMs +
-        summary.weeklyOvertimeMs +
+        summary.periodOvertimeMs +
         summary.unclassifiedMs,
     );
     assert.ok(summary.paidBreakMs + summary.disputedBreakMs <= summary.breakMs);
@@ -73,8 +73,8 @@ test('paid breaks receive credit by default, even before policy setup; explicit 
   const policy = await w.policies.create({
     commandId: 'policy',
     id: 'policy',
-    dailyThresholdMinutes: 480,
-    weeklyThresholdMinutes: 480,
+    dailyOvertime: { thresholdMinutes: 480 },
+    periodOvertime: { thresholdMinutes: 480 },
   });
   assert.equal(policy.creditPaidBreaks, true);
   await w.arrangements.create({
@@ -86,15 +86,15 @@ test('paid breaks receive credit by default, even before policy setup; explicit 
   });
   s = (await w.time.summarize(day))[0];
   assert.equal(s.regularMs, 8 * HOUR);
-  assert.equal(s.dailyOvertimeMs + s.weeklyOvertimeMs, 0);
+  assert.equal(s.dailyOvertimeMs + s.periodOvertimeMs, 0);
   assert.equal(s.creditedMs, 9 * HOUR);
   await w.policies.revise({
     commandId: 'opt-out',
     id: policy.id,
     expectedRevision: policy.revision,
     value: {
-      dailyThresholdMinutes: 480,
-      weeklyThresholdMinutes: 480,
+      dailyOvertime: { thresholdMinutes: 480 },
+      periodOvertime: { thresholdMinutes: 480 },
       weekStartsOn: 1,
       creditPaidBreaks: false,
       latenessToleranceMinutes: 0,

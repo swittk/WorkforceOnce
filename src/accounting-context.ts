@@ -13,11 +13,13 @@ import type {
   WorkQuery,
   WorkRecord,
   WorkTimePolicy,
+  OvertimePeriod,
 } from './model.js';
 import { assertInterval, overlaps, unionIntervals } from './intervals.js';
-import { localDayInterval } from './time.js';
+import { localDayInterval, validateOvertimePeriod } from './time.js';
 import { AccountingDates } from './accounting-dates.js';
 import { intersectSortedIntervals, overlap } from './accounting-sweep.js';
+import { periodRuleKey } from './overtime-policy.js';
 
 export interface FactGroup {
   readonly personId: string;
@@ -121,16 +123,19 @@ interface ContextInput {
   readonly arrangements: readonly WorkArrangement[];
   readonly policies: readonly WorkTimePolicy[];
 }
-function countingWeek(atMs: number, row: DatedArrangement, dates: AccountingDates): Interval {
+const DEFAULT_WEEK: OvertimePeriod = { kind: 'week' };
+function countingPeriod(policy: WorkTimePolicy | undefined): OvertimePeriod | undefined {
+  return policy?.periodOvertime ? (policy.periodOvertime.period ?? DEFAULT_WEEK) : undefined;
+}
+function countingWindow(atMs: number, row: DatedArrangement, dates: AccountingDates): Interval {
   return dates.expand(
     { startMs: atMs, endMs: atMs + 1 },
     row.arrangement.timeZone,
     row.policy!.weekStartsOn,
-    true,
+    countingPeriod(row.policy),
   );
 }
-/** A transition is ambiguous only when either active weekly policy's counting
- * week contains time governed by the other arrangement. A gap alone is not a conflict. */
+/** A longer-period rule must not silently change or reset within its own bucket. */
 function transitionWindow(
   old: DatedArrangement,
   next: DatedArrangement,
@@ -142,21 +147,21 @@ function transitionWindow(
   if (
     a.timeZone === b.timeZone &&
     a.calendarId === b.calendarId &&
-    old.policy?.weekStartsOn === next.policy?.weekStartsOn &&
-    old.policy?.weeklyThresholdMinutes === next.policy?.weeklyThresholdMinutes
+    periodRuleKey(old.policy) === periodRuleKey(next.policy)
   )
     return;
-  const oldWeek =
-    old.policy?.weeklyThresholdMinutes === undefined
-      ? undefined
-      : countingWeek(old.range.endMs - 1, old, dates);
-  const newWeek =
-    next.policy?.weeklyThresholdMinutes === undefined
-      ? undefined
-      : countingWeek(next.range.startMs, next, dates);
-  if (!(oldWeek && overlaps(oldWeek, next.range)) && !(newWeek && overlaps(newWeek, old.range)))
+  const oldPeriod = countingPeriod(old.policy)
+    ? countingWindow(old.range.endMs - 1, old, dates)
+    : undefined;
+  const nextPeriod = countingPeriod(next.policy)
+    ? countingWindow(next.range.startMs, next, dates)
+    : undefined;
+  if (
+    !(oldPeriod && overlaps(oldPeriod, next.range)) &&
+    !(nextPeriod && overlaps(nextPeriod, old.range))
+  )
     return;
-  return oldWeek && newWeek ? envelope(oldWeek, newWeek) : (oldWeek ?? newWeek);
+  return oldPeriod && nextPeriod ? envelope(oldPeriod, nextPeriod) : (oldPeriod ?? nextPeriod);
 }
 
 /** Resolve each engagement independently; only the database fetch uses their union envelope. */
@@ -166,7 +171,10 @@ export function prepareAccountingContext(input: ContextInput): AccountingContext
   const dates = new AccountingDates(query);
   const selected = selector(query);
   const policies = new Map<string, WorkTimePolicy>();
-  for (const policy of input.policies) policies.set(policy.id, policy);
+  for (const policy of input.policies) {
+    validateOvertimePeriod(policy.periodOvertime?.period);
+    policies.set(policy.id, policy);
+  }
   const byOwner = new OwnerIndex<DatedArrangement[]>();
   for (const arrangement of input.arrangements) {
     if (!selected(arrangement)) continue;
@@ -189,15 +197,15 @@ export function prepareAccountingContext(input: ContextInput): AccountingContext
     let context: Interval = { startMs: query.startMs, endMs: query.endMs };
     for (const row of rows) {
       const { arrangement, range, policy } = row;
-      const weekly = policy?.weeklyThresholdMinutes !== undefined;
-      const candidate = weekly
-        ? dates.expand(query, arrangement.timeZone, policy!.weekStartsOn, true)
+      const period = countingPeriod(policy);
+      const candidate = period
+        ? dates.expand(query, arrangement.timeZone, policy!.weekStartsOn, period)
         : query;
       const relevant = overlap(candidate, range);
       if (!relevant) continue;
       context = envelope(
         context,
-        dates.expand(relevant, arrangement.timeZone, policy?.weekStartsOn ?? 1, weekly),
+        dates.expand(relevant, arrangement.timeZone, policy?.weekStartsOn ?? 1, period),
       );
     }
     // Check original effective boundaries, not clipped calendar segments.
@@ -221,10 +229,10 @@ export function prepareAccountingContext(input: ContextInput): AccountingContext
         ...(next.policy ? [next.policy.id] : []),
       ]);
       policyIssues.push({
-        code: 'weekly-policy-conflict',
+        code: 'period-policy-conflict',
         severity: 'blocking',
         message:
-          'A weekly threshold, week boundary, time zone or calendar changes inside a counting week.',
+          'A longer-period overtime rule, counting boundary, time zone or calendar changes within a counting period.',
         personId: next.arrangement.personId,
         engagementId: next.arrangement.engagementId,
         sourceIds: [...ids].sort(compareText),

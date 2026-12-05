@@ -9,6 +9,7 @@ import type {
 } from './model.js';
 import { assertLocalDate } from './time.js';
 import { validateLocalSegment, validatePattern } from './planning.js';
+import { compileOvertime } from './overtime-policy.js';
 
 export function assertInterval(value: Interval): void {
   if (
@@ -94,10 +95,7 @@ export function validateEntity<K extends Table>(table: K, entity: Tables[K]): vo
         throw new WorkforceError('INVALID_POLICY', 'creditPaidBreaks must be a boolean.');
       if (!Number.isInteger(row.weekStartsOn) || row.weekStartsOn < 0 || row.weekStartsOn > 6)
         throw new WorkforceError('INVALID_POLICY', 'Week start must be 0 through 6.');
-      if (row.dailyThresholdMinutes !== undefined)
-        minutes(row.dailyThresholdMinutes, 'Daily threshold');
-      if (row.weeklyThresholdMinutes !== undefined)
-        minutes(row.weeklyThresholdMinutes, 'Weekly threshold');
+      compileOvertime(row);
       minutes(row.latenessToleranceMinutes, 'Lateness tolerance');
       const codes = new Set<string>();
       for (const window of row.windows) {

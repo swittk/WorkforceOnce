@@ -1,11 +1,12 @@
-import type { Interval, LocalDate } from './model.js';
+import type { Interval, LocalDate, OvertimePeriod } from './model.js';
 import { overlaps } from './intervals.js';
 import {
   addLocalDays,
   expandWithCalendar,
   createDayBoundaryResolver,
   localDateAt,
-  startOfWeekDate,
+  countingPeriodDates,
+  countingPeriodKey,
   weekday,
 } from './time.js';
 
@@ -21,7 +22,7 @@ interface ZoneDates {
 interface DateMetadata {
   next?: LocalDate;
   weekday?: number;
-  weeks?: Map<number, LocalDate>;
+  periods?: Map<string, { start: LocalDate; last: LocalDate }>;
 }
 /** Memoize only exact calendar computations; the original timezone rules remain authoritative. */
 export class AccountingDates {
@@ -105,26 +106,36 @@ export class AccountingDates {
     const value = this.metadata(date);
     return (value.weekday ??= weekday(date));
   }
-  weekStart(date: LocalDate, weekStartsOn: number): LocalDate {
+  periodDates(date: LocalDate, weekStartsOn: number, period: OvertimePeriod) {
     const value = this.metadata(date);
-    const weeks = (value.weeks ??= new Map());
-    let result = weeks.get(weekStartsOn);
-    if (result === undefined) {
-      result = startOfWeekDate(date, weekStartsOn);
-      weeks.set(weekStartsOn, result);
+    const periods = (value.periods ??= new Map());
+    const key = countingPeriodKey(period, weekStartsOn);
+    let result = periods.get(key);
+    if (!result) {
+      result = countingPeriodDates(date, weekStartsOn, period);
+      periods.set(key, result);
     }
     return result;
   }
-  expand(period: Interval, zone: string, weekStartsOn: number, weekly: boolean): Interval {
+  expand(
+    period: Interval,
+    zone: string,
+    weekStartsOn: number,
+    countingPeriod?: OvertimePeriod,
+  ): Interval {
     const values = this.zone(zone).contexts;
-    const key = JSON.stringify([period.startMs, period.endMs, weekStartsOn, weekly]);
+    const key = JSON.stringify([
+      period.startMs,
+      period.endMs,
+      countingPeriod ? countingPeriodKey(countingPeriod, weekStartsOn) : 'day',
+    ]);
     let result = values.get(key);
     if (!result) {
       result = expandWithCalendar(
-        { period, timeZone: zone, weekStartsOn, weekly },
+        { period, timeZone: zone, weekStartsOn, countingPeriod },
         (instant, zone) => this.dateAt(instant, zone),
         (date, zone) => this.day(date, zone),
-        (date, weekStartsOn) => this.weekStart(date, weekStartsOn),
+        (date, weekStartsOn, period) => this.periodDates(date, weekStartsOn, period),
       );
       values.set(key, result);
     }

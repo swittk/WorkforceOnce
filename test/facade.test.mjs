@@ -35,8 +35,10 @@ async function fixture({ weeklyThresholdMinutes } = {}) {
   await workforce.policies.create({
     ...command('policy'),
     id: 'policy-a',
-    dailyThresholdMinutes: 480,
-    ...(weeklyThresholdMinutes === undefined ? {} : { weeklyThresholdMinutes }),
+    dailyOvertime: { thresholdMinutes: 480 },
+    ...(weeklyThresholdMinutes === undefined
+      ? {}
+      : { periodOvertime: { thresholdMinutes: weeklyThresholdMinutes } }),
     weekStartsOn: 1,
     creditPaidBreaks: false,
     latenessToleranceMinutes: 0,
@@ -200,7 +202,7 @@ test('a late record outside the report still invalidates its complete weekly con
     query: tuesday,
   });
   assert.equal(summary(approved.snapshot).regularMs, 8 * hour);
-  assert.equal(summary(approved.snapshot).weeklyOvertimeMs, 0);
+  assert.equal(summary(approved.snapshot).periodOvertimeMs, 0);
   await workforce.attendance.record({
     ...command('late-monday'),
     id: 'work-monday',
@@ -212,8 +214,8 @@ test('a late record outside the report still invalidates its complete weekly con
   assert.equal(status.stale, true);
   assert.equal(summary(status.current).workedMs, 8 * hour);
   assert.equal(summary(status.current).regularMs, 2 * hour);
-  assert.equal(summary(status.current).weeklyOvertimeMs, 6 * hour);
-  assert.equal(summary(status.review.snapshot).weeklyOvertimeMs, 0);
+  assert.equal(summary(status.current).periodOvertimeMs, 6 * hour);
+  assert.equal(summary(status.review.snapshot).periodOvertimeMs, 0);
 });
 
 test('confirmation requires a published exact revision and rescheduling leaves actual work intact', async () => {

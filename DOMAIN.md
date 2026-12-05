@@ -6,7 +6,7 @@ Inputs are immutable plain typed data. Scope identifiers isolate independent org
 
 Physical intervals use integer epoch milliseconds, half-open [startMs,endMs). Local date ranges are also half-open. Roster date remains separate from physical date. Recurrence uses its original anchor; untilDate is exclusive. Weekly cadence uses consecutive seven-day blocks from anchorDate, filtered by weekdays. Authored local times reject gaps/folds unless earlier/later disambiguation is requested.
 
-Worked time is the union of active intervals after subtracting all breaks per record. Paid breaks remain breaks and receive time credit by default. A policy with creditPaidBreaks false excludes them from credited time without changing their observed paid designation. Daily/weekly thresholds use active worked time only. Simultaneous active work takes precedence over a break on another record. Standby is measured independently and is never added to activation as physical work. Activity/location/code totals can overlap and must not be summed as person totals. These physical and contractual classifications
+Worked time is the union of active intervals after subtracting all breaks per record. Paid breaks remain breaks and receive time credit by default. A policy with creditPaidBreaks false excludes them from credited time without changing their observed paid designation. Overtime counts active worked time by default; configured selections may use other reconciled categories. Simultaneous active work takes precedence over a break on another record. Standby is measured independently and is never added to activation as physical work. Activity/location/code totals can overlap and must not be summed as person totals. These physical and contractual classifications
 are first calculated per person and engagement.
 
 Person summaries separately union published active assignments, published
@@ -29,7 +29,32 @@ Approved date-based leave resolves through expected active intervals, excluding 
 
 Calendars require seven explicit weekday classifications and apply dated overrides. Arrangements apply from effectiveFrom inclusive to effectiveTo exclusive; at most one applies per engagement/local date. Work without an arrangement or configured policy is counted as unclassified without invented thresholds; absent optional configuration is advisory, not an operational or approval barrier. Unknown day classifications are null. An optional weeklyTargetMinutes is a contractual target, distinct from overtime thresholds and published planned time. It does not fabricate daily expected work or absence.
 
-Daily overtime is allocated chronologically beyond its daily threshold. Weekly overtime is then allocated beyond its weekly threshold from the remaining non-daily-overtime work. No minute receives both classifications. Complete relevant local days/weeks are evaluated independently for each engagement before report clipping. A wider shared fetch envelope does not enlarge another engagement's accounting context. A weekly threshold, week-start, timezone or calendar change within one counting week produces a policy conflict. These rules are configurable accounting semantics, not statutory compliance.
+Overtime rules use fixed exact minutes or the published active union in a
+complete local-day or longer-period bucket. Longer periods are weeks,
+calendar months or anchored whole-week blocks. Counted categories and
+overtime-eligible categories are independent, with eligibility restricted to
+counted time. Count-only quantities reserve threshold capacity first by
+default, or advance the counter chronologically when configured.
+
+Valuation selects at most one category per instant: active work, then an
+unambiguous approved exception, then an agreed break, then standby. Disputed
+breaks are excluded. Independent physical and credited quantities are
+preserved. Authored designated overtime bypasses automatic counters. Daily
+overtime is allocated first; only actually allocated daily/designated
+overtime is excluded from the longer-period count. Named tiers partition
+allocated overtime by cumulative duration per rule/bucket. No instant is
+allocated overtime twice. Active regular, unclassified and worked overtime
+partition active worked time; total overtime can include other eligible
+categories.
+
+Complete relevant local days/periods are evaluated independently per
+engagement before report clipping. A wider shared fetch envelope does not
+enlarge another engagement's accounting context. An incompatible
+longer-period rule, counting boundary, timezone or calendar change within
+a counting period produces a blocking policy conflict. Different effective
+daily rules may apply on different days without resetting an otherwise
+unchanged longer-period rule. Relevant future plan and count-only evidence
+can affect earlier report quantities and review freshness.
 
 Time-window labels and activity codes are additive dimensions. Lateness tolerances only flag discrepancies, never round time. Arrival warnings require the original required arrival boundary to be within the fetched context; clipping an overnight assignment at midnight never invents a new arrival.
 
@@ -48,25 +73,23 @@ recorded nonattendance. Paid status is explicit for both and is independent
 of the reason code. The host may use configured reason types to select paid
 status and any salary fractions.
 
-Within one engagement, creditedMs is workedMs + creditedBreakMs + paidLeaveMs
+Within one engagement, creditedMs is the sum of workedMs, creditedBreakMs,
+paidLeaveMs and paidAbsenceMs. Credit is assigned at most once per instant.
+Active work retains priority over conflicting exception evidence; an approved paid
+exception takes credit priority over paid breaks. Conflicting paid/unpaid
+break evidence is counted in disputedBreakMs instead of paidBreakMs and
+receives no break credit. Source references and issues retain the disagreement.
+paidBreakMs denotes agreed paid time, not necessarily credited break time.
+WorkEntry.paid is null for active work, standby or disputed break treatment.
+Standby itself receives no automatic credit; retain its separate duration
+for host compensation rules.
 
-- paidAbsenceMs. Credit is assigned at most once per instant. Active work
-  retains priority over conflicting exception evidence; an approved paid
-  exception takes credit priority over paid breaks. Conflicting paid/unpaid
-  break evidence is counted in disputedBreakMs instead of paidBreakMs and
-  receives no break credit. Source references and issues retain the disagreement.
-  paidBreakMs denotes agreed paid time, not necessarily credited break time.
-  WorkEntry.paid is null for active work, standby or disputed break treatment.
-  Standby itself receives no automatic credit; retain its separate duration
-  for host compensation rules.
-
-These are explicit library quantities, not jurisdiction-specific definitions
-of statutory hours worked or pay entitlement. For example, some jurisdictions
-and employers count certain short rests or restricted on-call time toward
-overtime, and some time-valuation policies include absences. The built-in
-thresholds intentionally classify active work only; the host must select
-appropriate work kinds and apply any different valuation rules outside that
-built-in classification. No wage fractions or legal defaults are inferred.
+These are explicit library quantities, not statutory definitions of hours
+worked or pay entitlement. Overtime can count or classify selected breaks,
+leave, absence and standby independently of credit. No wage fractions or
+jurisdiction-specific defaults are inferred. The bounded valuation rules do
+not implement an arbitrary enterprise rule graph or cumulative premium
+decisions across multiple separate rules.
 
 ## Mutations and review
 
@@ -101,3 +124,14 @@ The host authenticates actors and permissions. The library enforces transitions 
 
 These sources inform terminology and separation of responsibilities, not a
 claim of parity with the referenced systems or legal compliance.
+
+Additional valuation references:
+
+- [SAP duration time recording example](https://help.sap.com/docs/successfactors-employee-central/implementing-time-management-in-sap-successfactors/time-recording-profile-for-duration-time-recording-variant):
+  schedule-derived thresholds, selected input groups, explicit overtime and
+  overtime quantity tiers.
+- [SAP flexible valuation periods](https://help.sap.com/docs/successfactors-employee-central/implementing-time-management-in-sap-successfactors/flexible-periods-in-time-valuation):
+  multi-week and longer reporting/valuation periods.
+
+The typed rules implement the documented bounded subset; they do not claim
+full product parity or legal compliance.
