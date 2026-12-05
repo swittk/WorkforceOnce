@@ -54,7 +54,7 @@ const observed = await w.constraints.check({
   source: 'actual',
   rules: { maximumDailyWorkMinutes: 540 },
 });
-if (planned.issues.length !== 0 || observed.issues.length !== 5)
+if (planned.findings.length !== 0 || observed.findings.length !== 5)
   throw new Error('Expected a violation on each observed ten-hour day.');
 const account = await w.leaveBalances.create({
   commandId: 'account',
@@ -101,6 +101,6 @@ if (
 console.log({
   overtimeHours: totals.overtimeMs / HOUR,
   extendedOvertimeHours: totals.byDerivedCode['extended-ot'] / HOUR,
-  actualConstraintViolations: observed.issues.length,
+  actualConstraintViolations: observed.findings.length,
   remainingLeaveDays: balance.availableQuantity,
 });

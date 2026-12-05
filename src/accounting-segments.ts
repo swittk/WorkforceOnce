@@ -1,4 +1,4 @@
-import type { BreakInterval, Interval, WorkIssue } from './model.js';
+import type { BreakInterval, Interval, WorkIssue, WorkIssueCode } from './model.js';
 import { WorkforceError } from './errors.js';
 import { assertInterval, unionIntervals, sumDurationMs } from './intervals.js';
 import { exceptionRange, recordAttributedTo } from './accounting-context.js';
@@ -138,7 +138,7 @@ export function prepareGroup(
     summary.workedDutiesByActivity,
   );
   const issue = (
-    code: string,
+    code: WorkIssueCode,
     message: string,
     sourceIds: readonly string[],
     interval?: Interval,

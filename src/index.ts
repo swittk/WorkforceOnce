@@ -11,12 +11,23 @@ export {
   type ConstraintQuery,
   type WorkConstraints,
   type ConstraintResult,
-  type ConstraintViolation,
+  type ConstraintFinding,
+  type ConstraintFindingCode,
   type ConstraintResource,
 } from './constraints.js';
 export type * from './model.js';
 export type * from './storage.js';
 export { executeCommand } from './commands.js';
+export {
+  createWorkforceStoreFromRows,
+  workforceRowColumns,
+  workforceRowIndexes,
+  workforceJournalRowColumns,
+  workforceJournalRowIndexes,
+  workforceRowRole,
+  workforceRowKey,
+  workforceHistoryKey,
+} from './rows.js';
 export type { WorkforceOptions } from './session.js';
 export type {
   FindInput,
@@ -46,9 +57,22 @@ export type {
   SkippedReview,
   ReviewResource,
 } from './reviews.js';
-export type { WorkforceQuery, WorkforceQueryResult, QueryInclude, QueryResource } from './query.js';
+export type {
+  WorkforceQuery,
+  WorkforceQueryResult,
+  DefaultWorkforceQueryResult,
+  SelectedWorkforceQueryResult,
+  QueryInclude,
+  QueryResource,
+} from './query.js';
 export type { TimeResource } from './calculations.js';
-export { WorkforceError, WorkforceCommandError, type ErrorCode } from './errors.js';
+export {
+  WorkforceError,
+  WorkforceCommandError,
+  WorkforceReviewError,
+  type ErrorCode,
+} from './errors.js';
+export { groupWorkIssues, type WorkIssueGroup } from './issues.js';
 export { createMemoryStore } from './memory-store.js';
 export { calculateWork, requiredContext, calculationInputKey } from './accounting.js';
 export { reconcileWorkEvents } from './events.js';
@@ -71,6 +95,7 @@ export {
   splitInterval,
 } from './intervals.js';
 import { createRunner, type WorkforceOptions } from './session.js';
+import { createWorkforceStoreFromRows, type WorkforceRowStore } from './rows.js';
 import { configResource, type ConfigResource } from './resources.js';
 import { assignmentResource, type AssignmentResource } from './assignments.js';
 import { patternResource, type PatternResource } from './patterns.js';
@@ -153,4 +178,16 @@ export function createWorkforce(options: WorkforceOptions): Workforce {
     constraints: constraintResource(runner),
     leaveBalances: leaveBalanceResource(runner),
   };
+}
+
+/** Options for the standard single-table optimistic row adapter. */
+export type WorkforceRowsOptions = Omit<WorkforceOptions, 'store'> & {
+  readonly rows: WorkforceRowStore;
+};
+/** Bind the normal Workforce facade to a generic indexed row provider.
+ * The library owns row encoding, selectors, histories and recoverable commands.
+ * Supply only native row reads/writes and key-local exclusion. */
+export function createWorkforceFromRows(options: WorkforceRowsOptions): Workforce {
+  const { rows, ...rest } = options;
+  return createWorkforce({ ...rest, store: createWorkforceStoreFromRows(rows) });
 }

@@ -16,6 +16,10 @@ Run npm run check to type-check, build and execute the test corpus. It includes:
   reservations, concurrent capacity and optimistic interruption recovery.
 - Interval algebra, overnight work, recurrence anchors, local calendar boundaries,
   daylight-saving gaps/folds and non-hour transitions.
+- Standard generic indexed row provider, full optimistic conformance,
+  scope/kind identity, native-sized pages, archive retry and optional-field updates.
+- Typed constraint findings without enforcement, review rejection evidence and
+  expected calculation identity, typed query selection and lossless issue grouping.
 - Scoped storage selectors, pagination, record revision conflicts, interrupted
   writes and exact resumption, atomic rollback, idempotency receipts, provenance uniqueness and immutable history.
 - Explicit paid-break defaults/opt-out, disputed evidence, nonduplicated credit, paid absence,

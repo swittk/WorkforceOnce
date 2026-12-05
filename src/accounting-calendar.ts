@@ -1,5 +1,6 @@
 import type {
   DayKind,
+  CalendarIssueCode,
   Interval,
   LocalDate,
   WorkArrangement,
@@ -23,7 +24,7 @@ export interface CalendarSegment extends Interval {
   readonly localDate: LocalDate;
   readonly dayKind: DayKind | null;
   readonly codes: readonly string[];
-  readonly problems: readonly string[];
+  readonly problems: readonly CalendarIssueCode[];
   /** Ordinals are local to this calendar template, including distinct zones. */
   readonly dayIndex: number;
   readonly periodIndex: number;
@@ -296,7 +297,7 @@ function buildCalendar(
     const policy = chosen?.policy;
     const localDate = chosen?.localDate ?? index.dates.dateAt(startMs, fallbackZone);
     const dayKind = chosen?.dayKind ?? null;
-    const problems: string[] = [];
+    const problems: CalendarIssueCode[] = [];
     if (!arrangement) problems.push('missing-arrangement');
     if (active.size > 1) problems.push('overlapping-arrangements');
     if (arrangement && !policy)

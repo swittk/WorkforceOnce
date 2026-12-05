@@ -291,12 +291,46 @@ export interface WorkException extends Entity {
   /** Reserved entitlement quantity, created exclusively by leaveBalances.request. */
   readonly leaveBalance?: { readonly accountId: string; readonly quantity: number };
 }
-/**
- * A calculation discrepancy: warning is advisory; blocking requires resolution or a reasoned
- * acknowledgement before approval.
- */
+/** Discrepancies in resolving recorded attendance and configured time policy. */
+export type EventIssueCode =
+  | 'DUPLICATE_CHECK_IN'
+  | 'UNPAIRED_EVENT'
+  | 'DUPLICATE_BREAK_START'
+  | 'UNPAIRED_BREAK_END'
+  | 'INVALID_BREAK'
+  | 'INVALID_CHECK_OUT'
+  | 'UNCLOSED_BREAK';
+
+export type CalendarIssueCode =
+  | 'missing-arrangement'
+  | 'overlapping-arrangements'
+  | 'unconfigured-policy'
+  | 'missing-policy'
+  | 'unconfigured-calendar'
+  | 'missing-calendar';
+
+/** Stable, exhaustive codes for library-produced reconciliation findings. */
+export type WorkIssueCode =
+  | EventIssueCode
+  | CalendarIssueCode
+  | 'late-arrival'
+  | 'unexplained-attendance'
+  | 'overlapping-exceptions'
+  | 'work-exception-conflict'
+  | 'break-treatment-conflict'
+  | 'incomplete-attendance'
+  | 'unresolved-leave'
+  | 'unresolved-absence'
+  | 'unreconciled-event'
+  | 'period-policy-conflict'
+  | 'derived-policy-conflict'
+  | 'cross-engagement-plan-overlap'
+  | 'cross-engagement-work-overlap';
+
+/** A time-reconciliation discrepancy. Blocking issues require resolution or
+ * explicit acknowledgement for review; independent constraints do not use this type. */
 export interface WorkIssue {
-  readonly code: string;
+  readonly code: WorkIssueCode;
   readonly severity: 'warning' | 'blocking';
   readonly message: string;
   readonly personId?: string;

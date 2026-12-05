@@ -283,7 +283,8 @@ const result = await workforce.constraints.check({
 
 These are illustrative employer rules, not statutory limits. Checks default
 to the person's physical union across selected engagements. They return
-structured issues, the checked context and input revisions. The caller
+structured findings, the checked context and input revisions. Findings have
+no severity or enforcement decision. The caller
 decides whether publication is permitted; this is not a transactional
 approval guard. Open attendance makes actual checks incomplete.
 
@@ -302,10 +303,25 @@ or conversion of one leave day into a fixed number of working hours is built in.
 
 ## Integration and storage
 
-Use `createWorkforce({ store, scopeId, actorId, defaultTimeZone })` with your
-application's authenticated actor, tenant and adapter. The in-memory store
-is for examples and tests, not durable production storage. Inputs and
-outputs are immutable typed plain data.
+For a new durable integration, implement the small generic row provider
+and use `createWorkforceFromRows({ rows, scopeId, actorId, defaultTimeZone })`.
+One physical collection suffices, or current and minimal journal rows can
+be physically separated to avoid indexing archived values unnecessarily.
+The exported row columns/index requirements
+and the library's standard helper own encoding, revision history, commands
+and native query translation. The host supplies indexed reads/writes and
+shared key-local locks. Alternatively, use `createWorkforce({ store, ... })`
+with a custom full store (including native atomic publication if needed).
+The memory store is for examples and tests, not durable production storage.
+
+Read [WORKFLOW.md](WORKFLOW.md) for an end-to-end product blueprint, including
+the UI/read/write map, the same shift through leave approval, revision
+conflicts and uncertain-command recovery. Try the installed examples directly:
+
+```sh
+node node_modules/@workforceonce/core/examples/quickstart.mjs
+node node_modules/@workforceonce/core/examples/product-workflow.mjs
+```
 
 The default optimistic adapter uses ordinary indexed reads and record-level
 revision checks. A failed multi-record command can leave an applied prefix;
@@ -319,6 +335,7 @@ isolated synthetic data. See [STORAGE.md](STORAGE.md).
 
 ## Read next
 
+- [WORKFLOW.md](WORKFLOW.md) — build a product with the library, from setup to review.
 - [API.md](API.md) — method examples, optional defaults, errors and time semantics.
 - [SKILL.md](SKILL.md) — practical guidance for an integrating developer or coding agent.
 - [DOMAIN.md](DOMAIN.md) — precise accounting rules and terminology.

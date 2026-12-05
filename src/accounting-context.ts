@@ -10,6 +10,7 @@ import type {
   WorkException,
   WorkFacts,
   WorkIssue,
+  WorkIssueCode,
   WorkQuery,
   WorkRecord,
   WorkTimePolicy,
@@ -277,7 +278,7 @@ export function prepareAccountingContext(input: ContextInput): AccountingContext
       const tags = derivedTransition(old, next, dates);
       const addConflict = (
         range: Interval | undefined,
-        code: string,
+        code: WorkIssueCode,
         message: string,
         relevant: Interval,
       ) => {

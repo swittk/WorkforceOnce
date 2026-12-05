@@ -110,3 +110,26 @@ export interface AtomicWorkforceStore extends WorkforceReadStore {
 export type WorkforceStore = OptimisticWorkforceStore | AtomicWorkforceStore;
 
 export { assertArrangementDoesNotOverlap } from './validation.js';
+
+/** Standard generic row adapter and its published schema/index requirements. */
+export {
+  createWorkforceStoreFromRows,
+  workforceRowColumns,
+  workforceRowIndexes,
+  workforceJournalRowColumns,
+  workforceJournalRowIndexes,
+  workforceRowRole,
+  workforceRowKey,
+  workforceHistoryKey,
+} from './rows.js';
+export type {
+  WorkforceRow,
+  WorkforceRowKind,
+  WorkforceRowSearchFields,
+  WorkforceRowPredicate,
+  WorkforceRowQuery,
+  WorkforceRowReader,
+  WorkforceRowUnit,
+  WorkforceRowStore,
+  WorkforceRowIndex,
+} from './rows.js';

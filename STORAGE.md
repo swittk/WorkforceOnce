@@ -9,6 +9,70 @@ Types are exported from the package root and ./storage. One facade prepares
 the same ordered CommandPlan for either guarantee. There is no fallback from
 one guarantee to the other after an error.
 
+## Recommended: one generic indexed row store
+
+Most applications should supply a WorkforceRowStore and use
+createWorkforceFromRows (or createWorkforceStoreFromRows with the normal
+factory). The standard helper implements the optimistic WorkforceStore
+below. The host has no per-entity schema or command state machine to build.
+
+```ts
+import {
+  createWorkforceFromRows,
+  workforceRowColumns,
+  workforceRowIndexes,
+  type WorkforceRowStore,
+} from '@workforceonce/core';
+
+const rows: WorkforceRowStore = createYourIndexedRowProvider();
+const workforce = createWorkforceFromRows({
+  rows,
+  scopeId,
+  actorId,
+  defaultTimeZone,
+});
+```
+
+Install the columns and indexes from the exported descriptors in one
+physical table/collection, or separate current rows from journal rows.
+workforceRowRole(kind) distinguishes current, history and command rows.
+The minimal workforceJournalRowColumns/workforceJournalRowIndexes are
+sufficient for history and receipts, together or in separate collections. Only scopeId, kind, rowKey, version and valueJson
+are mandatory; the remaining fields are copied search values. A kind is one
+logical entity table, history:<table>, or command. The unique identity is
+(scopeId, kind, rowKey). Encoded rowKey strings preserve the core's UTF-16
+ID order. Do not generate them in application workflows. Each entity,
+history revision and command receipt has its own independent row; this is
+not one document per organization. The library writes authoritative
+valueJson and the search projections together.
+
+The provider needs only these operations:
+
+| Operation                    | Required behavior                                                                                                                                                                 |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| list(query)                  | Native AND predicates within scopeId/kind, ascending rowKey, at most the requested limit (1–1000). 'in' on an array field selects any matching member. Absent fields never match. |
+| runLocked(keys, work)        | Hold all requested keys for the callback, shared across every writer instance. Acquire in stable order; release on error. No mandatory database transaction.                      |
+| unit.insert(row)             | Create a unique row identity, rejecting duplicates.                                                                                                                               |
+| unit.replace(previous, next) | Replace the exact version read by the same unit. Remove omitted search fields. Preserve identity and require next.version = previous.version + 1.                                 |
+
+The locked unit also implements list. Retain the provider's native row handle
+for each returned object during the callback if this avoids a second lookup
+on replace. No cross-command read cache. Database uniqueness and shared
+key-local exclusion must be real; local mutexes are sufficient only for a
+single writer process. A failure can be ambiguous, so throw rather than
+claim success. The helper handles frozen command plans, archived revisions,
+exact retry, source/occurrence/evidence ownership and arrangement overlaps.
+
+Host providers translate scalar equality, in, gt, gte and lt to native
+indexed comparisons. In particular, event-array membership must not become
+a scan through opaque valueJson. Use the full descriptors for current/unified storage and the minimal
+journal descriptors for separated history and receipt storage. The encoded
+history key range identifies an exact entity without an extra copied field. Never post-filter a truncated database page.
+
+Use the same conformance suite on createWorkforceStoreFromRows(rows).
+The row helper does not promise atomic command publication; for a native
+atomic implementation use the full WorkforceStore contract below.
+
 ## Reads
 
 Read named, bounded current-row pages with ordinary indexed predicates. All
@@ -17,6 +81,9 @@ uses start < query.end and end > query.start; open attendance has no finite
 end. Point events include the lower boundary and exclude the upper boundary.
 
 Rows are ordered by ID using ordinary string ordering. afterId is exclusive.
+StoreQuery.limit defaults to 1,000 and must be an integer from 1 through
+10,000; invalid limits throw LIMIT_EXCEEDED. The generic row helper pages
+its native provider at no more than 1,000 rows.
 The facade fetches necessary pages, with a 100,000-row limit per internal
 lookup. No organization-wide snapshot token or generation is required.
 Concurrent writes can affect later pages; a fresh calculation can detect
@@ -26,6 +93,28 @@ Index scope, identity, person/engagement, interval boundaries, roster date,
 activity, location, state, source, raw event, logical duty, linked assignment, occurrence and history lookups.
 Use actual indexed selectors, not a scan through opaque values. The reference
 memory adapter is for tests and small embedded workloads.
+
+### Selector applicability
+
+All selectors combine with AND. Empty selector arrays match nothing.
+Identity and pagination apply to every logical table. Person/engagement,
+activity/location, state, roster-date, source, pattern, duty and
+assignment selectors match only rows with the respective field; a missing
+field does not match. A raw event selector matches any retained evidence
+event ID on attendance.
+
+Physical overlap is applied to assignments and attendance intervals, explicit
+exceptions (including resolved local-date ranges), and review snapshot query
+intervals. Raw events use point containment. A skipped local date with an
+empty physical exception interval matches no overlap. Other entity types,
+including effective-dated arrangements, ignore physical overlap; use their
+appropriate owner/identity selectors and effective dates.
+
+Source or occurrence ownership conflicts and competing raw event claims
+throw IDEMPOTENCY_CONFLICT. Dropping already-owned raw events on a revision
+throws INVALID_TRANSITION. Wrong current revision throws REVISION_CONFLICT;
+overlapping arrangements for one owner throw INVALID_RECORD. Exact retries
+recognize the applied revision by its audit identity, not by guessing values.
 
 ## Optimistic commands
 

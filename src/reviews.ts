@@ -1,4 +1,4 @@
-import { WorkforceError } from './errors.js';
+import { WorkforceError, WorkforceReviewError } from './errors.js';
 import type { ErrorCode } from './errors.js';
 import type {
   CommandContext,
@@ -27,6 +27,8 @@ export interface ReviewAcknowledgement {
 export interface ReviewTarget {
   readonly id: string;
   readonly expectedRevision?: number;
+  /** If supplied, approve only the exact calculation the caller displayed. */
+  readonly expectedInputKey?: string;
   readonly acknowledgement?: ReviewAcknowledgement;
 }
 /** One person/engagement target within a shared reporting period. */
@@ -39,7 +41,7 @@ export interface SkippedReview {
   readonly id: string;
   readonly personId: string;
   readonly engagementId: string;
-  readonly code: ErrorCode | 'NO_WORK_FACTS';
+  readonly code: ErrorCode;
   readonly message: string;
   readonly issues?: readonly WorkIssue[];
   readonly inputKey?: string;
@@ -58,14 +60,35 @@ async function saveApproval(
   if (!old && input.expectedRevision !== undefined)
     throw new WorkforceError('NOT_FOUND', 'The review does not exist.');
   const inputKey = calculationInputKey(snapshot);
+  if (input.expectedInputKey !== undefined && input.expectedInputKey !== inputKey)
+    throw new WorkforceReviewError(
+      'REVISION_CONFLICT',
+      'The displayed calculation has changed.',
+      inputKey,
+      snapshot.issues,
+    );
+  if (!snapshot.summaries.length)
+    throw new WorkforceReviewError(
+      'NO_WORK_FACTS',
+      'No work facts or applicable arrangement in this period.',
+      inputKey,
+      snapshot.issues,
+    );
   if (input.acknowledgement) {
     assertText(input.acknowledgement.reason, 'Acknowledgement reason');
     if (input.acknowledgement.inputKey !== inputKey)
-      throw new WorkforceError('REVISION_CONFLICT', 'The acknowledged calculation has changed.');
+      throw new WorkforceReviewError(
+        'REVISION_CONFLICT',
+        'The acknowledged calculation has changed.',
+        inputKey,
+        snapshot.issues,
+      );
   } else if (snapshot.issues.some((issue) => issue.severity === 'blocking')) {
-    throw new WorkforceError(
+    throw new WorkforceReviewError(
       'REVIEW_BLOCKED',
       'Resolve or explicitly acknowledge the unresolved calculation issues.',
+      inputKey,
+      snapshot.issues,
     );
   }
   const value: Data<WorkReview> = {
@@ -89,6 +112,8 @@ export function reviewResource(runner: Runner) {
     /**
      * Save an observed calculation and its exact input revisions. Blocking issues require explicit
      * acknowledgement of that calculation; reapproval requires reopening first.
+     * expectedInputKey optionally binds approval to the displayed calculation.
+     * Empty targets reject with NO_WORK_FACTS; calculation rejections carry current issues and inputKey.
      */
     approve(input: CommandContext & ReviewTarget & { readonly query: WorkQuery }) {
       return runner.run(
@@ -148,7 +173,8 @@ export function reviewResource(runner: Runner) {
           } catch (error) {
             if (
               !(error instanceof WorkforceError) ||
-              (error.code !== 'REVIEW_BLOCKED' &&
+              (error.code !== 'NO_WORK_FACTS' &&
+                error.code !== 'REVIEW_BLOCKED' &&
                 error.code !== 'REVISION_CONFLICT' &&
                 error.code !== 'INVALID_TRANSITION' &&
                 error.code !== 'NOT_FOUND')
@@ -161,7 +187,10 @@ export function reviewResource(runner: Runner) {
               code: error.code,
               message: error.message,
               issues: snapshot.issues,
-              inputKey: calculationInputKey(snapshot),
+              inputKey:
+                error instanceof WorkforceReviewError
+                  ? error.inputKey
+                  : calculationInputKey(snapshot),
             });
           }
         }
@@ -209,13 +238,15 @@ export function reviewResource(runner: Runner) {
     },
     /**
      * Recalculate the review query and compare exact input identity with the saved result. Does not
-     * update the review; inspect state as well as stale.
+     * update the review; inspect state as well as stale. currentInputKey belongs
+     * to the returned current calculation and can be used for the next approval.
      */
     async status(id: string) {
       const session = runner.session();
       const review = await session.get('reviews', id);
       const current = await calculateFromStore(session, review.snapshot.query);
-      return { review, stale: review.inputKey !== calculationInputKey(current), current };
+      const currentInputKey = calculationInputKey(current);
+      return { review, stale: review.inputKey !== currentInputKey, current, currentInputKey };
     },
   };
 }

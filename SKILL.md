@@ -13,7 +13,9 @@ person, organization and location IDs, authorization and storage.
 
 Import the public facade and types from `@workforceonce/core`. Read
 [README.md](README.md) first for a runnable workflow, then [API.md](API.md) for
-the exact inputs and transitions. The package is presently an unpublished draft;
+the exact inputs and transitions. For an application implementation, read
+[WORKFLOW.md](WORKFLOW.md) for screens, command identity, review and error
+handling. The package is presently an unpublished draft;
 use the candidate supplied by the host, not a guessed registry version.
 
 ```ts
@@ -162,8 +164,8 @@ Use workforce.constraints.check with source planned or actual and explicit
 rules for rest gaps, daily/period limits, consecutive days and required
 breaks. Planned checks include drafts by default, actual checks report
 unfinished attendance. Default person scope unions selected engagements.
-Set includeStandby only when the policy counts it. A constraint check is a
-read-only observation, not a transactional publication gate.
+Set includeStandby only when the policy counts it. Constraint findings have no severity; the product decides enforcement.
+A constraint check is a read-only observation, not a transactional gate.
 
 If a leave type has entitlement, create one leaveBalances account for the
 intended bucket, grant or accrue explicit dated quantities, then use
@@ -196,7 +198,10 @@ summaries and dimensional totals are not additive across overlaps.
 
 A normal review uses the complete calculation and rejects blocking issues.
 Show them to the operator; resolve them or require a deliberate reasoned
-acknowledgement of the exact calculationInputKey. For reapproval, reopen the
+acknowledgement of the exact calculationInputKey. Use expectedInputKey to approve the displayed calculation.
+WorkforceReviewError returns the current issues and key; groupWorkIssues
+preserves the original evidence. Reject empty targets (NO_WORK_FACTS) except
+for applicable zero-hour arrangements. For reapproval, reopen the
 review and supply its current revision. Review status returns the saved
 review, current calculation and a stale flag, without changing the saved
 snapshot. Check approved state and freshness before downstream use.
@@ -208,17 +213,24 @@ or employee management to this library.
 
 ## Storage adapters
 
-Read [STORAGE.md](STORAGE.md) before implementing one. Prefer ordinary indexed
-reads and the optimistic guarantee when a host does not have native
-transactions; optional atomic publication uses the same command plan.
-Optimistic partial publication is not a rollback. Record-level expected
-revisions, history, durable exact-retry receipts and uniqueness are required.
-Do not create global generation locks or bypass the facade for mutations.
+Prefer the library-owned generic row helper for a new ordinary adapter:
+createWorkforceFromRows({ rows, scopeId, actorId, defaultTimeZone }).
+Install workforceRowColumns/workforceRowIndexes for current/unified rows;
+use workforceJournalRowColumns/workforceJournalRowIndexes for separate
+history/receipt storage, and supply
+native indexed list, locked insert and versioned replace. Do not invent
+per-entity mappings or implement the command/history state machines again.
+See [STORAGE.md](STORAGE.md) for the exact predicate and lock contract.
+Use createWorkforce with a full WorkforceStore only when intentionally
+implementing a custom provider or native atomic guarantee.
 
-Run `runWorkforceStoreConformance` from
-`@workforceonce/core/conformance` using a fresh isolated store; supplement
-with real database index, restart and distributed-provider tests as relevant.
-Never run destructive conformance fixtures against production data.
+After interrupted optimistic publication, retain and retry the exact command
+identity and authored input. Do not fabricate a fresh command for its
+partially saved rows. Shared key-local locks and native unique row keys are
+required for multi-instance writers; a local mutex is not a distributed lock.
+Run runWorkforceStoreConformance from @workforceonce/core/conformance on
+a fresh isolated store, plus real database index and restart tests. Never
+run destructive fixture tests on production data.
 
 ## Navigate the implementation
 

@@ -6,6 +6,8 @@ import type {
   WorkException,
   WorkFacts,
   WorkIssue,
+  WorkIssueCode,
+  CalendarIssueCode,
   WorkQuery,
   WorkSummary,
 } from './model.js';
@@ -44,7 +46,7 @@ import {
 export { requiredContext, calculationInputKey } from './accounting-context.js';
 
 const MINUTE_MS = 60_000;
-const problemMessages: Readonly<Record<string, string>> = {
+const problemMessages: Readonly<Record<CalendarIssueCode, string>> = {
   'missing-arrangement':
     'Work has no effective arrangement; dates are provisional and time is unclassified.',
   'unconfigured-policy': 'No time policy has been configured; worked time is unclassified.',
@@ -170,7 +172,7 @@ function calculateGroup(
   if (consistentWeeklyTarget && weeklyTargetMinutes !== undefined)
     summary.weeklyTargetMinutes = weeklyTargetMinutes;
   const issue = (
-    code: string,
+    code: WorkIssueCode,
     message: string,
     spans: Iterable<TimeSpan>,
     interval: Interval,

@@ -1,0 +1,169 @@
+# Build a workforce product
+
+Start with one scope and the application's existing employee identities.
+Do not create a second employee directory or reimplement the time engine.
+
+## 1. Connect storage once
+
+For a new durable integration, implement the generic WorkforceRowStore
+and install the published row columns and index requirements. One generic
+collection can hold all logical kinds, or current rows and journal rows
+can be stored separately without changing the facade. See [STORAGE.md](STORAGE.md).
+
+```ts
+const workforce = createWorkforceFromRows({
+  rows,
+  scopeId: organizationId,
+  actorId: authenticatedActorId,
+  defaultTimeZone: 'Asia/Bangkok',
+});
+```
+
+Bind an authenticated actor per operation or request. Use the application's
+existing permissions and user IDs. Keep internal persistence rows inaccessible
+to direct clients. The standard row helper supplies the optimistic command
+lifecycle. An application requiring native atomic publication can implement
+WorkforceStore instead. For initial UI development, createMemoryStore works
+with createWorkforce; it is not durable.
+
+## 2. Choose the screens and their sources
+
+| Screen              | Reads                                                          | Writes                                                                                                  |
+| ------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| People and settings | Existing people; arrangements, calendars, policies, activities | Effective-dated configuration as needed                                                                 |
+| Roster editor       | assignments.find or query(include assignments)                 | assignments.create/createMany, reschedule, copy, swap, cancel; patterns for recurrence                  |
+| Roster publication  | constraints.check(source planned), selected plan revisions     | assignments.publish/publishMany                                                                         |
+| Attendance desk     | query(include assignments, attendance, issues, summaries)      | attendance.confirmAssignment for verified exact plans; attendance.record for observations; correct/void |
+| Leave inbox         | exceptions.find; optional leaveBalances.balance                | exceptions.record or leaveBalances.request; exceptions.approve/reject/cancel                            |
+| Review              | time.calculate; reviews.status                                 | reviews.approve/approveMany, reopen and reapprove                                                       |
+| Compensation        | Current approved reviewed intervals and quantities             | Application-owned rates and monetary operations                                                         |
+
+Plan and actual records are different facts. A roster edit never rewrites
+attendance. The host owns approval permissions, employee access, UI and
+the policy choice.
+
+## 3. Follow one shift through its lifecycle
+
+Illustrative scheduled shift: 08:00–16:30 with a 30-minute unpaid break.
+
+| State                                     | Planned active time | Actual worked time | Paid leave credit |
+| ----------------------------------------- | ------------------: | -----------------: | ----------------: |
+| Draft created                             |                 0 h |                0 h |               0 h |
+| Published                                 |                 8 h |                0 h |               0 h |
+| One-day paid leave requested and reserved |                 8 h |                0 h |               0 h |
+| Leave approved                            |                 8 h |                0 h |               8 h |
+
+Before approval, the scheduled time has unresolved attendance. A requested
+leave reserves its explicit entitlement quantity but is not yet credited in
+time accounting. Approval consumes that existing reservation and resolves
+the planned work. Cancelling releases the entitlement and exposes the
+unresolved plan again. A leave day is not a fixed number of worked hours.
+For example, the same one-day charge on a 7.5-hour planned shift credits
+7.5 hours.
+
+Alternatively, when the employee worked the shift, confirm the exact
+published revision only after verification, or record actual in/out times
+and observed breaks. Use attendance.correct on the actual record's revision,
+not another confirmation, to change a checkout.
+
+## 4. Display checks and reconciliation separately
+
+Use constraints.check for roster/attendance rules, with explicit limits.
+Its findings report what was observed against those limits; they have no
+severity or enforcement decision. A host decides whether each finding
+prohibits publication, requires a supervisor decision or is simply displayed.
+A check is not a concurrent write lock.
+
+time.calculate returns reconciliation issues. Its blocking issues prevent
+ordinary time review, unlike the separate constraint findings. Use
+groupWorkIssues(result.issues) to group repeated messages by person, code
+and severity while retaining individual intervals, engagements and source
+IDs. Configuration warnings are not extra attendance records.
+
+Approve the exact displayed calculation, if desired (import the error, key
+and grouping helpers from the package root):
+
+```ts
+async function approveDisplayed() {
+  try {
+    const review = await workforce.reviews.approve({
+      commandId,
+      id: reviewId,
+      query,
+      expectedInputKey: calculationInputKey(displayed),
+    });
+    return { ok: true, review };
+  } catch (error) {
+    if (!(error instanceof WorkforceReviewError)) throw error;
+    // Render this structured result; do not automatically retry or acknowledge.
+    return {
+      ok: false,
+      code: error.code,
+      message: error.message,
+      inputKey: error.inputKey,
+      issues: groupWorkIssues(error.issues),
+    };
+  }
+}
+```
+
+Reconciliation rejection includes the current issues and calculation key.
+A deliberate acknowledgement must refer to that exact key, with a reason;
+never automatically acknowledge every problem. The key guard checks the
+calculation actually read by approval, not a scope-wide lock. Evidence may
+change during or after publication; check status for freshness.
+A review is not a payroll authorization.
+
+Single approval rejects NO_WORK_FACTS; bulk approval skips that target.
+An applicable arrangement with zero recorded hours is still a legitimate
+zero-quantity result, consistent with bulk approval.
+
+## 5. Preserve action identity and revisions
+
+Every mutation receives a stable commandId. Generate it at the application
+action boundary (not on every HTTP retry). Persist the exact input while
+the outcome is uncertain, including across client/server restart if needed.
+Resend that same command and input after WRITE_INTERRUPTED or a lost response.
+An optimistic prefix may already have applied. Do not build a new command
+from partly changed records and call that recovery.
+
+Carry expectedRevision from the record displayed in the UI. For
+confirmAssignment, use expectedAssignmentRevision from the published plan.
+An attendance assignmentRevision identifies the historical plan linked by
+that observation; it is not the actual record's revision. On a genuine
+REVISION_CONFLICT reload and show the change before making a new decision.
+Do not overwrite another user's changes by silently taking a fresh revision.
+For an interrupted command, also inspect WorkforceCommandError.confirmedWrites
+and totalWrites: even a conflict can occur after earlier writes. Distinguish
+command replay from an explicitly authorized new correction.
+
+## 6. Start with only the policy needed
+
+- Attendance only: no policy/arrangement required; worked hours are
+  unclassified, not invented statutory regular hours.
+- Fixed hours: dailyOvertime: { thresholdMinutes: 480 }, optionally
+  periodOvertime: { thresholdMinutes: 2400 } for a weekly limit.
+- Flexible weekly hours: optional weeklyTargetMinutes on the arrangement;
+  a period rule only if the organization actually has an overtime limit.
+- Scheduled-hours overtime: dailyOvertime: { thresholdMinutes: 'planned' };
+  an empty plan means zero threshold, so use deliberately.
+
+These examples describe accounting choices, not legal defaults. Add
+category selection, derived codes, leave entitlements or explicit work/rest
+checks only where required. Rates, employee identity and authorization stay
+with the host.
+
+Run the installed examples before wiring the UI:
+
+```sh
+node node_modules/@workforceonce/core/examples/quickstart.mjs
+node node_modules/@workforceonce/core/examples/product-workflow.mjs
+```
+
+The product-workflow example exercises a draft, explicit constraint finding,
+exact publication retry, tracked leave on that shift, blocked and stale review
+errors, and cancellation/attendance/reapproval.
+
+Use the storage conformance suite for the exact durable provider. Then test
+real end-to-end workflows, restart/retry, authorization and native indexes
+in your application. Do not infer production readiness from the memory demo.

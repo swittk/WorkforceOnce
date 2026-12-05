@@ -14,7 +14,13 @@ import type {
   WorkforceStore,
 } from './storage.js';
 import { assertArrangementDoesNotOverlap } from './validation.js';
-import { sourceKey, sourceOf, eventIdsOf, prepareSelector } from './store-selectors.js';
+import {
+  sourceKey,
+  sourceOf,
+  eventIdsOf,
+  occurrenceOf,
+  prepareSelector,
+} from './store-selectors.js';
 
 type Value = Tables[Table];
 interface TableState {
@@ -34,11 +40,6 @@ interface TableState {
 interface ScopeState {
   tables: Map<Table, TableState>;
   commands: Map<string, CommandReceipt>;
-}
-function occurrenceOf(value: Value): string | undefined {
-  return 'occurrenceKey' in value && value.occurrenceKey !== undefined
-    ? JSON.stringify([value.patternId, value.occurrenceKey])
-    : undefined;
 }
 function addIndex(map: Map<string, Set<string>>, key: string, id: string): void {
   let set = map.get(key);

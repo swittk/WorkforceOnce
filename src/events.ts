@@ -6,6 +6,7 @@ import type {
   WorkEvent,
   WorkRecord,
   WorkIssue,
+  EventIssueCode,
   BreakInterval,
 } from './model.js';
 import { readers, insert, type ReadResource } from './resources.js';
@@ -118,7 +119,7 @@ export function reconcileWorkEvents(events: readonly WorkEvent[]): EventReconcil
         issues: WorkIssue[];
       }
     | undefined;
-  function issue(event: WorkEvent, code: string, message: string) {
+  function issue(event: WorkEvent, code: EventIssueCode, message: string) {
     const value: WorkIssue = {
       code,
       message,

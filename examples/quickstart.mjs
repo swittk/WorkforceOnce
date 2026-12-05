@@ -1,4 +1,4 @@
-import { createWorkforce, createMemoryStore } from '../dist/index.js';
+import { createWorkforce, createMemoryStore, calculationInputKey } from '../dist/index.js';
 
 const workforce = createWorkforce({
   scopeId: 'workspace-a',
@@ -55,6 +55,7 @@ const approved = await workforce.reviews.approve({
   commandId: 'review-001',
   id: 'review-001',
   query,
+  expectedInputKey: calculationInputKey(result),
 });
 if ((await workforce.reviews.status(approved.id)).stale)
   throw new Error('New review must be current.');

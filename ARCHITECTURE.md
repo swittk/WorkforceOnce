@@ -38,6 +38,13 @@ the existing session runner and one account revision for grants and
 reservations. Ordinary time calculations never read a leave account or
 run constraint checks.
 
+The standard row adapter lives in rows.ts. The generic host supplies native
+indexed row reads and key-local locked writes; the core owns canonical
+payload/search projection, command receipts, ownership checks and archived
+revisions. Physical grouping by current/history/command role does not
+change the logical row contract. createWorkforceFromRows composes the same facade. The full
+WorkforceStore remains the explicit native-atomic/custom provider boundary.
+
 ## Trace a mutation
 
 Example: attendance.confirmAssignment.

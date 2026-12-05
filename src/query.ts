@@ -63,7 +63,7 @@ function selectRows<T extends WorkAssignment | WorkRecord | WorkException>(
 /** Create the composed query function, sharing fetched facts across requested views. */
 export function queryResource(runner: Runner): QueryResource {
   /** Load selected views together. Raw location/activity filters never narrow accounting evidence. */
-  return async (input: WorkforceQuery): Promise<WorkforceQueryResult> => {
+  const queryViews = async (input: WorkforceQuery): Promise<WorkforceQueryResult> => {
     const query: WorkQuery = {
       startMs: input.startMs,
       endMs: input.endMs,
@@ -141,7 +141,46 @@ export function queryResource(runner: Runner): QueryResource {
     }
     return output;
   };
+  return queryViews as QueryResource;
 }
 
+/** Views the default composed query always supplies (all except entries). */
+export type DefaultWorkforceQueryResult = WorkforceQueryResult &
+  Required<Pick<WorkforceQueryResult, Exclude<QueryInclude, 'entries'> | 'context' | 'inputs'>>;
+
+type AccountingView = 'entries' | 'summaries' | 'personSummaries' | 'issues';
+type IncludesView<I extends readonly QueryInclude[], K extends QueryInclude> = I extends readonly [
+  infer First extends QueryInclude,
+  ...infer Rest extends QueryInclude[],
+]
+  ? [First] extends [K]
+    ? true
+    : IncludesView<Rest, K>
+  : false;
+type GuaranteedViews<I extends readonly QueryInclude[]> = {
+  [K in QueryInclude]: IncludesView<I, K> extends true ? K : never;
+}[QueryInclude];
+
+/** Literal selections have non-optional requested views. A runtime-selected
+ * array retains optional fields rather than falsely promising every possible
+ * view. Context and inputs are guaranteed when a tuple includes an accounting view. */
+export type SelectedWorkforceQueryResult<I extends readonly QueryInclude[]> = WorkforceQueryResult &
+  Required<
+    Pick<
+      WorkforceQueryResult,
+      | GuaranteedViews<I>
+      | (IncludesView<I, AccountingView> extends true ? 'context' | 'inputs' : never)
+    >
+  >;
+
 /** Composed read-only roster and accounting query. */
-export type QueryResource = (input: WorkforceQuery) => Promise<WorkforceQueryResult>;
+export interface QueryResource {
+  /** Default roster, attendance, leave, summary and issue views. */
+  (input: WorkforceQuery & { readonly include?: undefined }): Promise<DefaultWorkforceQueryResult>;
+  /** Requested literal views are present, even if their arrays are empty. */
+  <const I extends readonly QueryInclude[]>(
+    input: WorkforceQuery & { readonly include: I },
+  ): Promise<SelectedWorkforceQueryResult<I>>;
+  /** Dynamic selection; check optional fields before using them. */
+  (input: WorkforceQuery): Promise<WorkforceQueryResult>;
+}

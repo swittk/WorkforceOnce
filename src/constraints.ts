@@ -3,7 +3,6 @@ import type {
   WorkAssignment,
   WorkRecord,
   WorkQuery,
-  WorkIssue,
   InputReference,
   OvertimePeriod,
   LocalDate,
@@ -43,16 +42,33 @@ export interface ConstraintQuery extends WorkQuery {
   /** Planned checks include drafts and published assignments by default. */
   readonly includeDrafts?: boolean;
 }
-export interface ConstraintViolation extends WorkIssue {
+/** Independent work/rest checks. A finding is not an enforcement decision. */
+export type ConstraintFindingCode =
+  | 'minimum-rest'
+  | 'maximum-daily-work'
+  | 'maximum-period-work'
+  | 'maximum-consecutive-days'
+  | 'minimum-break'
+  | 'incomplete-constraint-attendance';
+
+export interface ConstraintFinding {
+  readonly code: ConstraintFindingCode;
+  readonly message: string;
+  readonly personId: string;
+  readonly engagementId?: string;
+  readonly interval: Interval;
+  readonly sourceIds: readonly string[];
   readonly observedMs?: number;
   readonly limitMs?: number;
+  /** Required pause length, for minimum-break findings. */
+  readonly requiredBreakMs?: number;
   /** Known consecutive days; at least this many when lookback begins within a longer streak. */
   readonly observedDays?: number;
   readonly limitDays?: number;
 }
 export interface ConstraintResult {
   readonly context: Interval;
-  readonly issues: readonly ConstraintViolation[];
+  readonly findings: readonly ConstraintFinding[];
   readonly inputs: readonly InputReference[];
   /** False if an open actual record prevents a complete check. */
   readonly complete: boolean;
@@ -154,6 +170,9 @@ interface Group {
   readonly engagementId?: string;
   readonly rows: Duty[];
 }
+interface WorkPiece extends Interval {
+  readonly id: string;
+}
 interface Presence extends Interval {
   readonly key: string;
   readonly id: string;
@@ -168,6 +187,46 @@ function firstOverlap(rows: readonly Interval[], start: number): number {
   }
   return lo;
 }
+/** Build one ordered piece stream and union; prefix maxima let diagnostic
+ * lookups skip every piece ending before the relevant accounting interval. */
+function constraintCoverage(pieces: WorkPiece[]) {
+  pieces.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs || compare(a.id, b.id));
+  const coverage: Interval[] = [];
+  const endPrefix = new Float64Array(pieces.length);
+  let currentStart = Infinity,
+    currentEnd = -Infinity,
+    maxEnd = -Infinity;
+  for (let i = 0; i < pieces.length; i++) {
+    const piece = pieces[i]!;
+    maxEnd = Math.max(maxEnd, piece.endMs);
+    endPrefix[i] = maxEnd;
+    if (piece.startMs <= currentEnd) currentEnd = Math.max(currentEnd, piece.endMs);
+    else {
+      if (currentStart < currentEnd) coverage.push({ startMs: currentStart, endMs: currentEnd });
+      currentStart = piece.startMs;
+      currentEnd = piece.endMs;
+    }
+  }
+  if (currentStart < currentEnd) coverage.push({ startMs: currentStart, endMs: currentEnd });
+  function sources(interval: Interval): string[] {
+    let lo = 0,
+      hi = pieces.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (endPrefix[mid]! <= interval.startMs) lo = mid + 1;
+      else hi = mid;
+    }
+    const ids = new Set<string>();
+    for (let i = lo; i < pieces.length; i++) {
+      const piece = pieces[i]!;
+      if (piece.startMs >= interval.endMs) break;
+      if (piece.endMs > interval.startMs) ids.add(piece.id);
+    }
+    return [...ids].sort(compare);
+  }
+  return { coverage, sources };
+}
+
 /** Pure check; provide all facts overlapping required context, and all
  * segments of report-overlapping logical duties for minimum-break checks.
  * The facade fetches these automatically. No facts or review are modified. */
@@ -188,7 +247,7 @@ export function checkWorkConstraints(
     query = { startMs: input.startMs, endMs: input.endMs };
   const groups = new Map<string, Group>(),
     refs: InputReference[] = [],
-    issues: ConstraintViolation[] = [];
+    findings: ConstraintFinding[] = [];
   const dates = new AccountingDates(query);
   let complete = true;
   for (const row of input.source === 'planned'
@@ -221,37 +280,17 @@ export function checkWorkConstraints(
     });
   }
   for (const group of groups.values()) {
-    const add = (
-      code: string,
-      message: string,
-      interval: Interval,
-      extra: Partial<ConstraintViolation> = {},
-      sourceIds?: readonly string[],
-    ) => {
-      if (!overlaps(interval, query)) return;
-      issues.push({
-        code,
-        message,
-        severity: 'blocking',
-        personId: group.personId,
-        ...(group.engagementId === undefined ? {} : { engagementId: group.engagementId }),
-        interval,
-        sourceIds: sourceIds ?? [],
-        ...extra,
-      });
-    };
     const presence: Presence[] = [],
-      pieces: Interval[] = [];
+      pieces: WorkPiece[] = [];
     const duties = new Map<string, Interval>(),
       targets = new Set<string>();
     for (const row of group.rows) {
       if (!closed(row)) {
         if (row.startMs < input.context.endMs) {
           complete = false;
-          issues.push({
+          findings.push({
             code: 'incomplete-constraint-attendance',
             message: 'Open attendance prevents a complete constraint check.',
-            severity: 'blocking',
             personId: group.personId,
             engagementId: group.engagementId,
             interval: {
@@ -266,7 +305,8 @@ export function checkWorkConstraints(
       assertInterval(row);
       const key = dutyIdentity(row);
       presence.push({ startMs: row.startMs, endMs: row.endMs, key, id: row.id });
-      for (const piece of subtractIntervals([row], row.breaks)) pieces.push(piece);
+      for (const piece of subtractIntervals([row], row.breaks))
+        pieces.push({ ...piece, id: row.id });
       if (rules.minimumBreak) {
         const previous = duties.get(key);
         duties.set(
@@ -276,7 +316,33 @@ export function checkWorkConstraints(
         if (overlaps(row, query)) targets.add(key);
       }
     }
-    const coverage = unionIntervals(pieces);
+    const evidence = constraintCoverage(pieces);
+    const { coverage } = evidence;
+    const add = (
+      code: ConstraintFindingCode,
+      message: string,
+      interval: Interval,
+      extra: Partial<
+        Pick<
+          ConstraintFinding,
+          'observedMs' | 'limitMs' | 'requiredBreakMs' | 'observedDays' | 'limitDays'
+        >
+      > = {},
+      sourceIds?: readonly string[],
+      evidenceInterval: Interval = interval,
+    ) => {
+      if (!overlaps(interval, query)) return;
+      findings.push({
+        code,
+        message,
+        personId: group.personId,
+        ...(group.engagementId === undefined ? {} : { engagementId: group.engagementId }),
+        interval,
+        sourceIds: sourceIds ?? evidence.sources(evidenceInterval),
+        ...extra,
+      });
+    };
+
     // Sorted physical presence: overlap merges, adjacency between distinct
     // logical duties has zero rest. A split duty is not its own next shift.
     if (rules.minimumRestMinutes !== undefined && presence.length) {
@@ -287,9 +353,10 @@ export function checkWorkConstraints(
           a.endMs - b.endMs ||
           (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
       );
-      let previousEnd = presence[0]!.endMs,
-        previous = presence[0]!;
-      const endKeys = new Set([previous.key]);
+      const first = presence[0]!;
+      let previousEnd = first.endMs;
+      const endKeys = new Set([first.key]);
+      const endIds = new Set([first.id]);
       for (let i = 1; i < presence.length; i++) {
         const next = presence[i]!;
         if (next.startMs >= previousEnd) {
@@ -304,18 +371,23 @@ export function checkWorkConstraints(
               'Rest before this duty is shorter than configured.',
               { startMs: next.startMs, endMs: next.endMs },
               { observedMs: next.startMs - previousEnd, limitMs: min },
-              [previous.id, next.id],
+              [...endIds, next.id],
             );
           endKeys.clear();
           endKeys.add(next.key);
-          previous = next;
+          endIds.clear();
+          endIds.add(next.id);
           previousEnd = next.endMs;
         } else if (next.endMs > previousEnd) {
           previousEnd = next.endMs;
-          previous = next;
           endKeys.clear();
           endKeys.add(next.key);
-        } else if (next.endMs === previousEnd) endKeys.add(next.key);
+          endIds.clear();
+          endIds.add(next.id);
+        } else if (next.endMs === previousEnd) {
+          endKeys.add(next.key);
+          endIds.add(next.id);
+        }
       }
     }
     // Aggregate complete physical local days once, reusing their totals for
@@ -329,7 +401,8 @@ export function checkWorkConstraints(
     if (dailyLimit !== undefined || periodLimit || streakLimit !== undefined) {
       const periods = new Map<LocalDate, { interval: Interval; ms: number }>();
       let cursor = 0,
-        streak = 0;
+        streak = 0,
+        streakStart = needed.startMs;
       for (let date = dates.dateAt(needed.startMs, zone); ; date = dates.next(date)) {
         const day = dates.day(date, zone);
         if (day.startMs >= needed.endMs) break;
@@ -346,13 +419,18 @@ export function checkWorkConstraints(
             observedMs: ms,
             limitMs: dailyLimit,
           });
-        streak = ms ? streak + 1 : 0;
+        if (ms) {
+          if (!streak) streakStart = day.startMs;
+          streak++;
+        } else streak = 0;
         if (streakLimit !== undefined && streak > streakLimit)
           add(
             'maximum-consecutive-days',
             'Consecutive workdays exceed the configured limit.',
             day,
             { observedDays: streak, limitDays: streakLimit },
+            undefined,
+            { startMs: streakStart, endMs: day.endMs },
           );
         if (periodLimit) {
           const bucket = dates.periodDates(
@@ -401,7 +479,8 @@ export function checkWorkConstraints(
       // union of selected work inside the complete target-duty envelopes.
       for (const window of unionIntervals(windows)) {
         let accumulated = 0,
-          previousEnd = -Infinity;
+          previousEnd = -Infinity,
+          runStart = window.startMs;
         for (let i = firstOverlap(coverage, window.startMs); i < coverage.length; i++) {
           const span = coverage[i]!;
           if (span.startMs >= window.endMs) break;
@@ -409,6 +488,7 @@ export function checkWorkConstraints(
             b = Math.min(span.endMs, window.endMs);
           if (a - previousEnd >= gap) {
             accumulated = 0;
+            runStart = a;
           }
           const before = accumulated;
           accumulated += b - a;
@@ -417,21 +497,23 @@ export function checkWorkConstraints(
               'minimum-break',
               'Work exceeds the configured break threshold without a qualifying pause.',
               { startMs: a + Math.max(0, limit - before), endMs: b },
-              { observedMs: accumulated, limitMs: limit },
+              { observedMs: accumulated, limitMs: limit, requiredBreakMs: gap },
+              undefined,
+              { startMs: runStart, endMs: b },
             );
           previousEnd = b;
         }
       }
     }
   }
-  issues.sort(
+  findings.sort(
     (a, b) =>
-      (a.interval?.startMs ?? 0) - (b.interval?.startMs ?? 0) ||
-      compare(a.personId ?? '', b.personId ?? '') ||
+      a.interval.startMs - b.interval.startMs ||
+      compare(a.personId, b.personId) ||
       compare(a.code, b.code),
   );
   refs.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return { context: input.context, issues, inputs: refs, complete };
+  return { context: input.context, findings, inputs: refs, complete };
 }
 
 /** Fetch the bounded interval context and complete target logical duties

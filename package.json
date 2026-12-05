@@ -31,7 +31,8 @@
     "ASSURANCE.md",
     "examples",
     "SKILL.md",
-    "ARCHITECTURE.md"
+    "ARCHITECTURE.md",
+    "WORKFLOW.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

@@ -506,10 +506,14 @@ test('combined query raw location selectors do not reset weekly overtime history
   };
   const combined = await w.query({
     ...period(1),
-    raw,
+    rawFilters: raw,
     include: ['assignments', 'attendance', 'summaries', 'entries', 'issues'],
   });
-  const onlyRaw = await w.query({ ...period(1), raw, include: ['assignments', 'attendance'] });
+  const onlyRaw = await w.query({
+    ...period(1),
+    rawFilters: raw,
+    include: ['assignments', 'attendance'],
+  });
   assert.deepEqual(combined.assignments, onlyRaw.assignments);
   assert.deepEqual(combined.attendance, onlyRaw.attendance);
   assert.equal(combined.assignments.length, 1);

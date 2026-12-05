@@ -12,6 +12,11 @@ export function sourceOf(value: Value): SourceRef | undefined {
 export function eventIdsOf(value: Value): readonly string[] {
   return 'evidence' in value ? (value.evidence.eventIds ?? []) : [];
 }
+export function occurrenceOf(value: Value): string | undefined {
+  return 'occurrenceKey' in value && value.occurrenceKey !== undefined
+    ? JSON.stringify([value.patternId, value.occurrenceKey])
+    : undefined;
+}
 export function prepareSelector(query: StoreQuery) {
   const ids = query.ids && new Set(query.ids);
   const people = query.personIds && new Set(query.personIds);

@@ -15,3 +15,7 @@ test('advanced valuation onboarding example', async () => {
 test('optional workforce extensions onboarding example', async () => {
   await import('../examples/workforce-extensions.mjs');
 });
+
+test('complete product workflow with leave, review errors and exact retry', async () => {
+  await import('../examples/product-workflow.mjs');
+});

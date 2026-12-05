@@ -197,6 +197,23 @@ The facade reads complete applicable local days and counting periods, then repor
 interval. Standalone calculateWork accepts an explicit complete fact set and
 context; use requiredContext with arrangements and policies to find the accounting fetch window, fetch overlapping exceptions, then supply those exceptions to requiredContext to include the full planned-work evidence for date-based exceptions. Fetch assignments over the expanded window, but attendance only over the accounting window. An incomplete declared context is rejected. A wider supplied envelope does not alter the per-engagement calculation.
 
+Review approval optionally accepts expectedInputKey from
+calculationInputKey(displayedCalculation). It rejects a changed calculation
+rather than silently approving unseen evidence. Bulk targets accept their
+own expectedInputKey from the corresponding individual engagement query.
+An exact completed-command retry still returns its original saved result.
+status includes currentInputKey alongside the current calculation.
+
+WorkforceReviewError extends WorkforceError and carries code, message,
+inputKey and issues for reconciliation-blocked, changed-calculation or
+empty-target approval rejections. No separate calculation is needed to
+display the rejection's evidence. A stale expected review record revision
+is a record transition error, distinct from the displayed calculation key.
+Acknowledgement requires the exact inputKey and a reason.
+Single approval rejects NO_WORK_FACTS; bulk approval skips such a target.
+An applicable arrangement is sufficient for a legitimate zero-hour review.
+For the complete operator workflow see [WORKFLOW.md](WORKFLOW.md).
+
 ### Interpret quantities before applying compensation
 
 Worked time is active elapsed time after every explicitly recorded break.
@@ -482,11 +499,12 @@ Standby is excluded unless rules.includeStandby is true.
 Minimum-break checks fetch all related segments via indexed dutyIds or
 assignmentIds, plus physical coverage over the full target duty envelopes.
 The evaluator emits only violating work intervals intersecting the report;
-maximum-hour issues refer to complete relevant buckets. An open actual
-record yields an incomplete-constraint-attendance issue and complete: false,
+maximum-hour findings refer to complete relevant buckets. An open actual
+record yields an incomplete-constraint-attendance finding and complete: false,
 including when the open evidence is outside the report but in required
-context. Results contain issue code, interval, observed/limit quantity when
-applicable and checked input revisions.
+context. Results contain typed findings with code, interval, observed/limit quantity
+when applicable, required break length for break findings, supporting record
+IDs and checked input revisions. complete is false for incomplete evidence.
 
 The pure checkWorkConstraints accepts the same query with explicit timeZone,
 context and the selected assignment or record facts. Use
@@ -495,7 +513,9 @@ also require the full target logical-duty segments and their complete
 overlapping work coverage. The facade handles those reads. Both paths use
 the existing exact interval/date algebra, not a second time-accounting engine.
 
-These are read-only checks. The host decides whether to block, warn,
+These are read-only checks. Their findings have no severity or enforcement
+semantics. They do not automatically block publication or time review. The
+host decides whether to block, warn,
 request a correction or record an exception before publication. A result
 is based on observed current records, not a locked roster snapshot, and is
 not automatically part of time.reviews approval.
@@ -634,7 +654,11 @@ Pages read current records, not a locked scope snapshot.
 
 WorkforceError has a stable code, including REVISION_CONFLICT, WRITE_INTERRUPTED,
 IDEMPOTENCY_CONFLICT, INVALID_TRANSITION, INCOMPLETE_CONTEXT and REVIEW_BLOCKED.
-These differ from returned calculation issues such as missing attendance.
+These differ from returned reconciliation issues such as missing attendance.
+WorkIssueCode enumerates the library-produced reconciliation codes.
+Use groupWorkIssues(issues) to group by person, code and severity for display
+without losing original intervals, engagement IDs or source references.
+ConstraintFindingCode is a separate vocabulary without severity.
 For interrupted optimistic commands, WorkforceCommandError includes commandId, confirmedWrites, totalWrites and
 the original cause. An interrupted write can already be durable, so retry the
 original command rather than create a duplicate.
@@ -650,6 +674,11 @@ const result = await workforce.query({
   rawFilters: { locationIds: [locationId], assignmentStates: ['published'] },
 });
 ```
+
+Literal include selections infer required result fields; each selected view
+is present even when empty. The default selection also has required views.
+Dynamic include arrays retain optional fields. Accounting selections provide
+context and inputs.
 
 rawFilters narrows displayed facts only; classification always uses complete
 selected engagements. Never reset counting-period thresholds by prefiltering locations.

@@ -1,8 +1,13 @@
 /** Test-only, runtime-neutral adapter contract. Imported from the conformance subpath. */
 import { canonicalKey } from './canonical.js';
 import { executeCommand } from './commands.js';
-import { WorkforceError, WorkforceCommandError, type ErrorCode } from './errors.js';
-import { createWorkforce } from './index.js';
+import {
+  WorkforceError,
+  WorkforceCommandError,
+  WorkforceReviewError,
+  type ErrorCode,
+} from './errors.js';
+import { createWorkforce, calculationInputKey } from './index.js';
 import type {
   Entity,
   SourceRef,
@@ -786,7 +791,13 @@ export async function runWorkforceStoreConformance(
           'Paid absence quantity.',
         );
         const query = { personIds: [PERSON], startMs: START, endMs: START + 6 * HOUR };
-        const review = await w.reviews.approve({ commandId: 'approve', id: 'review', query });
+        const preview = await w.time.calculate(query);
+        const review = await w.reviews.approve({
+          commandId: 'approve',
+          id: 'review',
+          query,
+          expectedInputKey: calculationInputKey(preview),
+        });
         expect(review.snapshot.summaries.length === 2, 'Expected two engagement summaries.');
         for (const summary of review.snapshot.summaries) {
           equal(summary.workedMs, 4 * HOUR, 'Reviewed engagement quantity.');
@@ -846,7 +857,29 @@ export async function runWorkforceStoreConformance(
           value: { endMs: START + 3 * HOUR },
           reason: 'Corrected checkout',
         });
-        expect((await w.reviews.status(review.id)).stale, 'Changed evidence did not stale review.');
+        const changed = await w.reviews.status(review.id);
+        expect(changed.stale, 'Changed evidence did not stale review.');
+        equal(
+          changed.currentInputKey,
+          calculationInputKey(changed.current),
+          'Current key matches current calculation.',
+        );
+        try {
+          await w.reviews.approve({
+            commandId: 'stale-approval',
+            id: 'stale-review',
+            query,
+            expectedInputKey: review.inputKey,
+          });
+          throw new Error('Expected stale displayed calculation to reject.');
+        } catch (error) {
+          expect(
+            error instanceof WorkforceReviewError && error.code === 'REVISION_CONFLICT',
+            'Expected structured review rejection.',
+          );
+          equal(error.inputKey, changed.currentInputKey, 'Rejection current calculation key.');
+          equal(error.issues, changed.current.issues, 'Rejection preserves current evidence.');
+        }
         equal(await w.reviews.get(review.id), review, 'Saved review changed on correction.');
         // Exact duty identity reads extend a constraint check beyond the
         // report, without scanning unrelated history.
@@ -883,7 +916,12 @@ export async function runWorkforceStoreConformance(
           rules: { minimumBreak: { afterWorkMinutes: 60, breakMinutes: 30 } },
         });
         expect(
-          constraint.issues.some((i) => i.code === 'minimum-break'),
+          constraint.findings.some(
+            (i) =>
+              i.code === 'minimum-break' &&
+              i.sourceIds.includes('split-before') &&
+              i.sourceIds.includes('split-after'),
+          ),
           'Split-duty constraints must use all duty segments.',
         );
         equal(

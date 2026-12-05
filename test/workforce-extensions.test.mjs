@@ -248,17 +248,17 @@ test('daily and period limits use physical union across engagements; planned dra
     rules: { maximumDailyWorkMinutes: 540, maximumPeriodWork: { minutes: 540 } },
   });
   for (const code of ['maximum-daily-work', 'maximum-period-work']) {
-    const issue = result.issues.find((x) => x.code === code);
+    const issue = result.findings.find((x) => x.code === code);
     assert.equal(issue.observedMs, 10 * HOUR);
     assert.equal(issue.limitMs, 9 * HOUR);
   }
   assert.equal(
-    constraints(input, { scope: 'engagement', rules: { maximumDailyWorkMinutes: 540 } }).issues
+    constraints(input, { scope: 'engagement', rules: { maximumDailyWorkMinutes: 540 } }).findings
       .length,
     0,
   );
   assert.equal(
-    constraints(input, { includeDrafts: false, rules: { maximumDailyWorkMinutes: 540 } }).issues
+    constraints(input, { includeDrafts: false, rules: { maximumDailyWorkMinutes: 540 } }).findings
       .length,
     0,
   );
@@ -272,7 +272,7 @@ test('minimum rest detects zero-gap distinct duties and prior-day rest but not s
     assignment('c', start + 8 * HOUR, start + 9 * HOUR),
   ];
   const result = constraints(input, { rules: { minimumRestMinutes: 660 } });
-  const rest = result.issues.filter((x) => x.code === 'minimum-rest');
+  const rest = result.findings.filter((x) => x.code === 'minimum-rest');
   assert.deepEqual(
     rest.map((x) => x.observedMs),
     [HOUR, 0],
@@ -284,11 +284,11 @@ test('consecutive physical days include preceding context and standby only when 
   for (let d = -6; d <= 0; d++)
     input.push(assignment('a' + d, start + d * DAY, start + d * DAY + HOUR));
   const result = constraints(input, { rules: { maximumConsecutiveWorkDays: 6 } });
-  assert.equal(result.issues.find((x) => x.code === 'maximum-consecutive-days').observedDays, 7);
+  assert.equal(result.findings.find((x) => x.code === 'maximum-consecutive-days').observedDays, 7);
   input[3] = { ...input[3], kind: 'standby' };
-  assert.equal(constraints(input, { rules: { maximumConsecutiveWorkDays: 6 } }).issues.length, 0);
+  assert.equal(constraints(input, { rules: { maximumConsecutiveWorkDays: 6 } }).findings.length, 0);
   assert.ok(
-    constraints(input, { rules: { maximumConsecutiveWorkDays: 6, includeStandby: true } }).issues
+    constraints(input, { rules: { maximumConsecutiveWorkDays: 6, includeStandby: true } }).findings
       .length,
   );
 });
@@ -302,19 +302,19 @@ test('minimum break uses complete split duties, unioned work and qualifying gaps
   ];
   const rules = { minimumBreak: { afterWorkMinutes: 360, breakMinutes: 30 } };
   let result = constraints(input, { rules });
-  assert.equal(result.issues[0].code, 'minimum-break');
-  assert.equal(result.issues[0].observedMs, 8 * HOUR);
-  assert.equal(result.issues[0].interval.startMs, start + 6 * HOUR + 15 * MINUTE);
+  assert.equal(result.findings[0].code, 'minimum-break');
+  assert.equal(result.findings[0].observedMs, 8 * HOUR);
+  assert.equal(result.findings[0].interval.startMs, start + 6 * HOUR + 15 * MINUTE);
   input[1] = {
     ...input[1],
     startMs: start + 4 * HOUR + 30 * MINUTE,
     endMs: start + 8 * HOUR + 30 * MINUTE,
   };
-  assert.equal(constraints(input, { rules }).issues.length, 0);
+  assert.equal(constraints(input, { rules }).findings.length, 0);
   // A separate overlapping work record fills the break.
   input.push(assignment('extra', start + 4 * HOUR, start + 4 * HOUR + 30 * MINUTE));
   result = constraints(input, { rules });
-  assert.ok(result.issues.some((x) => x.code === 'minimum-break' && x.observedMs === 8.5 * HOUR));
+  assert.ok(result.findings.some((x) => x.code === 'minimum-break' && x.observedMs === 8.5 * HOUR));
 });
 
 test('constraint facade retrieves all logical duty segments beyond the report using identity selectors', async () => {
@@ -345,7 +345,7 @@ test('constraint facade retrieves all logical duty segments beyond the report us
     rules: { minimumBreak: { afterWorkMinutes: 360, breakMinutes: 30 } },
   });
   assert.equal(result.context.startMs, MONDAY - 4 * HOUR);
-  assert.equal(result.issues[0].observedMs, 7.75 * HOUR);
+  assert.equal(result.findings[0].observedMs, 7.75 * HOUR);
   assert.deepEqual(
     result.inputs.map((x) => x.id),
     ['first', 'second'],
@@ -373,8 +373,8 @@ test('actual check reports open attendance and uses local physical DST hours', (
     ],
   });
   assert.equal(result.complete, false);
-  assert.ok(result.issues.some((x) => x.code === 'incomplete-constraint-attendance'));
-  assert.equal(result.issues.find((x) => x.code === 'maximum-daily-work').observedMs, 23 * HOUR);
+  assert.ok(result.findings.some((x) => x.code === 'incomplete-constraint-attendance'));
+  assert.equal(result.findings.find((x) => x.code === 'maximum-daily-work').observedMs, 23 * HOUR);
 });
 
 async function ledger(guarantee = 'optimistic', store = createMemoryStore({ guarantee })) {

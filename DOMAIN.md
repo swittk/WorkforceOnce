@@ -105,7 +105,8 @@ Work constraints are an explicit independent read-only evaluation of planned
 or observed facts. They use physical unions, complete local counting
 buckets and preceding rest/streak context. Minimum-break checks additionally
 load target logical-duty identities and their full physical envelopes.
-The host owns policy selection and publication authorization. A check is
+Constraint findings have no enforcement severity. The host owns policy
+selection and publication authorization. A check is
 not a concurrency lock or a persisted review.
 
 Entitlement accounts carry dated grants and explicit reservation allocations.
