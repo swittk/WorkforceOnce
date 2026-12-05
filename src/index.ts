@@ -111,13 +111,13 @@ import { leaveBalanceResource, type LeaveBalanceResource } from './leave-balance
  * All resources share one tenant, actor configuration and storage adapter.
  */
 export interface Workforce {
-  /** Reusable work categories, such as clinic, ward duty or administration. */
+  /** Reusable work categories, such as service, production, training or administration. */
   activities: ConfigResource<'activities'>;
   /** Working days, rest days and dated holiday overrides. */
   calendars: ConfigResource<'calendars'>;
   /** Overtime threshold/eligibility rules, paid-break credit and time labels. */
   policies: ConfigResource<'policies'>;
-  /** Effective working arrangements that select a person's calendar, policy and optional weekly target. */
+  /** Effective-dated configuration of a working relationship: zone, calendar, policy and optional weekly target. */
   arrangements: ConfigResource<'arrangements'>;
   /** Repeat a shift or activity on selected dates; preview before creating assignments. */
   patterns: PatternResource;
@@ -131,7 +131,7 @@ export interface Workforce {
   exceptions: ExceptionResource;
   /** Calculate physical and policy-classified quantities without changing records. */
   time: TimeResource;
-  /** Save a reviewed result, detect later changes, and reopen for reapproval. */
+  /** Save a reviewed time calculation, detect changed evidence, and reopen for reapproval. */
   reviews: ReviewResource;
   /**
    * Load selected views together. Raw location/activity filters narrow displayed facts, never the
@@ -180,13 +180,14 @@ export function createWorkforce(options: WorkforceOptions): Workforce {
   };
 }
 
-/** Options for the standard single-table optimistic row adapter. */
+/** Options for the standard generic optimistic row adapter, independent of physical table count. */
 export type WorkforceRowsOptions = Omit<WorkforceOptions, 'store'> & {
   readonly rows: WorkforceRowStore;
 };
 /** Bind the normal Workforce facade to a generic indexed row provider.
  * The library owns row encoding, selectors, histories and recoverable commands.
- * Supply only native row reads/writes and key-local exclusion. */
+ * Supply native indexed row reads/writes and key-local exclusion. The provider
+ * chooses physical table/collection names and grouping; see workforceRowRole. */
 export function createWorkforceFromRows(options: WorkforceRowsOptions): Workforce {
   const { rows, ...rest } = options;
   return createWorkforce({ ...rest, store: createWorkforceStoreFromRows(rows) });

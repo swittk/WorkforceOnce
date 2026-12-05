@@ -32,7 +32,9 @@ type RecordFields = Omit<
   readonly breaks?: readonly BreakInterval[];
   readonly classificationCodes?: readonly string[];
 };
-/** A linked assignment supplies ownership and authored attribution. Ad hoc work needs a person. */
+/** A linked assignment supplies ownership and authored attribution, not actual breaks.
+ * Ad hoc work needs a person. An optional assignmentRevision checks the linked plan
+ * against the version the operator used to record attendance. */
 export type RecordInput = RecordFields &
   ({ readonly personId: string } | { readonly assignmentId: string; readonly personId?: string });
 /**
@@ -53,6 +55,7 @@ export type RecordCorrection = Partial<
 > & {
   readonly personId?: string;
   readonly assignmentId?: string | null;
+  /** Optional revision check for a changed assignment link; an unchanged historical link is preserved. */
   readonly assignmentRevision?: number;
   readonly activityId?: string | null;
   readonly locationId?: string | null;
@@ -153,6 +156,7 @@ async function record(session: Session, value: CreateInput<WorkRecord>): Promise
 export interface ConfirmationInput {
   readonly id?: string;
   readonly assignmentId: string;
+  /** Revision of the published plan verified as worked; never the attendance record revision. */
   readonly expectedAssignmentRevision: number;
 }
 const confirmationSource = (id: string) => ({ system: 'workforceonce.confirmation', id });
@@ -332,6 +336,7 @@ export function attendanceResource(runner: Runner) {
     correct(
       input: CommandContext & {
         readonly id: string;
+        /** Revision of the record the caller read; do not substitute a newly fetched revision after a conflict. */
         readonly expectedRevision: number;
         readonly value: RecordCorrection;
         readonly reason: string;
@@ -441,6 +446,7 @@ export function attendanceResource(runner: Runner) {
     void(
       input: CommandContext & {
         readonly id: string;
+        /** Revision of the record the caller read; do not substitute a newly fetched revision after a conflict. */
         readonly expectedRevision: number;
         readonly reason: string;
       },

@@ -85,7 +85,7 @@ export interface WorkforceRowStore extends WorkforceRowReader {
 }
 
 /** Minimal identity/payload columns for archived revisions and command receipts.
- * These rows never participate in the current-fact search indexes. */
+ * When physically separated, these rows need no current-fact search indexes. */
 export const workforceJournalRowColumns = {
   scopeId: 'string',
   kind: 'string',
@@ -128,7 +128,7 @@ export const workforceJournalRowIndexes: readonly WorkforceRowIndex[] = [
 export function workforceRowRole(kind: WorkforceRowKind): 'current' | 'history' | 'command' {
   return kind === 'command' ? 'command' : kind.startsWith('history:') ? 'history' : 'current';
 }
-/** Native indexes shared across kinds. Every lookup remains bounded by scope/kind. */
+/** Index descriptors for current rows or a unified collection. Every lookup remains bounded by scope/kind. */
 function rowIndexes(): readonly WorkforceRowIndex[] {
   const indexes: WorkforceRowIndex[] = [...workforceJournalRowIndexes];
   for (const field of [

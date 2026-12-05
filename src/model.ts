@@ -11,6 +11,7 @@ export interface Interval {
 }
 /** An explicit pause within a planned or observed interval. */
 export interface BreakInterval extends Interval {
+  /** Explicit paid designation, independent of physical work and overtime eligibility. */
   readonly paid: boolean;
 }
 /** Stable external identity used to deduplicate imports within a resource and scope. */
@@ -18,10 +19,13 @@ export interface SourceRef {
   readonly system: string;
   readonly id: string;
 }
-/** Persisted identity and revision metadata, assigned by the library. */
+/** Persisted record identity and library-managed revision/audit timestamps. */
 export interface Entity {
+  /** Stable logical record ID, normally supplied by the application on creation. */
   readonly id: string;
+  /** Tenant/workspace ID supplied by the bound facade. */
   readonly scopeId: string;
+  /** Starts at 1 and increases on each saved change. Pass the displayed value as expectedRevision when editing. */
   readonly revision: number;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
@@ -159,14 +163,15 @@ export interface WorkTimePolicy extends Entity {
   readonly windows: readonly TimeWindow[];
 }
 /**
- * Effective relationship between one person/engagement and their calendar, policy and optional weekly target.
- * Not an assignment or a job title.
+ * Effective-dated configuration for one working relationship: time zone, calendar,
+ * time policy and optional weekly target. Not a job title, roster or pay-rate record.
  */
 export interface WorkArrangement extends Entity {
   readonly personId: string;
   /**
-   * Independent working relationship for time policy/accounting; usually one default per person,
-   * not per department.
+   * Independent working relationship whose contractual time quantities are calculated
+   * separately. Usually one default per person; do not split by department,
+   * activity, location or rate unless separate accounting is actually required.
    */
   readonly engagementId: string;
   /** Inclusive local date of applicability. */
@@ -249,7 +254,7 @@ export interface WorkRecord extends Entity {
   /** An unfinished pause; the record remains unresolved. */
   readonly pendingBreak?: { readonly startMs: number; readonly paid: boolean };
   readonly assignmentId?: string;
-  /** Pinned historical revision of the linked plan. */
+  /** Revision of the linked assignment when the observation was recorded; not the attendance record revision. */
   readonly assignmentRevision?: number;
   readonly activityId?: string;
   readonly locationId?: string;
@@ -438,8 +443,11 @@ export interface WorkSummary {
   readonly workedDutyCount: number;
   /** Distinct logical duties with positive closed active or standby attendance; not proof of full completion. */
   readonly attendedDutyCount: number;
+  /** Planned duty counts by activity; one logical duty may appear under multiple activities. */
   readonly plannedDutiesByActivity: Readonly<Record<string, number>>;
+  /** Duties with positive active work by activity; not a count of fully completed duties. */
   readonly workedDutiesByActivity: Readonly<Record<string, number>>;
+  /** Duties with positive active or standby attendance by activity; subtotals may overlap. */
   readonly attendedDutiesByActivity: Readonly<Record<string, number>>;
   /** Configured weekly target when consistent; not a threshold or a prorated amount. */
   readonly weeklyTargetMinutes?: number;
@@ -571,13 +579,22 @@ export type Data<T extends Entity> = Omit<T, keyof Entity>;
 export type CreateInput<T extends Entity> = Data<T> & { readonly id: string };
 /** Stable mutation identity and optional actor; retry with the same command ID and unchanged input. */
 export interface CommandContext {
-  /** Unique within the scope across mutation operations; exact retry returns the original result. */
+  /**
+   * Idempotency key for one intended mutation, unique within the scope across resources.
+   * Generate once per user/system action and retain it with the exact operation, input
+   * and effective actor until the outcome is known. Retry with that same identity and
+   * input: a saved pending command resumes, or a completed command returns its original
+   * result (not necessarily the latest record revision). Reusing a prepared/completed
+   * key for changed input rejects with IDEMPOTENCY_CONFLICT. Use a new key for new intent.
+   * This is not the ID of the record being changed.
+   */
   readonly commandId: string;
   /** Authenticated host actor, required if not bound to the facade. */
   readonly actorId?: string;
 }
 /** Who performed a revision, when, and why. */
 export interface Audit {
+  /** Mutation identity that produced this revision; useful for exact recovery and audit. */
   readonly commandId: string;
   readonly actorId: string;
   readonly atMs: number;

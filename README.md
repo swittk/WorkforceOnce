@@ -20,8 +20,10 @@ package installation is currently available.
 | Review     | A saved, checked set of calculated hours and supporting evidence | reviews     |
 
 You do not need to configure HR policies or model employment contracts to start.
-Use the existing person ID from your application. By default each person has
-one engagement called `default`. Configure overtime and working-day rules only
+Use the existing person ID from your application. Without a more specific working
+relationship, records use the per-person engagement ID `default`. This does
+not require creating a separate contract or arrangement record. Configure
+overtime and working-day rules only
 when your workflow needs them.
 
 ## Quick start
@@ -116,11 +118,18 @@ setup, plus a configured approval workflow.
 | Load a roster and attendance report together                 | `workforce.query`                                                                    |
 | Save the reviewed period and detect later edits              | `reviews.approve`, `approveMany`, `status`, `reopen`                                 |
 
-Persisted-record resources have current-record reads and history. Mutating commands use a
-stable `commandId`; retry the same operation with the same input and identity.
-Use the returned revision for later edits, rather than guessing it. A
-configuration revision replaces its complete value; attendance corrections
-are partial patches. Corrections require a reason.
+Persisted-record resources have current-record reads and history. Every
+mutation has a commandId, which identifies an intended action, not a record.
+Create it once at the application action boundary and retain the exact
+request for retries. A completed retry returns the original result; a
+pending optimistic command resumes its saved plan.
+
+Pass the displayed record's revision as expectedRevision for edits and
+state changes. If it changed, reload and let the operator make a new
+decision rather than silently replacing the revision. Configuration
+revision replaces the complete value; attendance correction is a partial
+patch. Corrections require a reason. See [WORKFLOW.md](WORKFLOW.md#5-preserve-action-identity-and-revisions)
+for the application lifecycle.
 
 ## Optional configuration, in ordinary language
 
@@ -134,13 +143,18 @@ are partial patches. Corrections require a reason.
   policy. One person usually needs only the default engagement, even when
   working multiple shifts, departments or branches. Use multiple engagements
   only when their working relationships really need independent accounting.
-- **Arrangement:** the effective date range connecting a person/engagement to
-  its calendar, policy and optional weekly target.
+- **Arrangement:** effective-dated working configuration for a person and
+  engagement: time zone, calendar, policy and optional weekly target. Change
+  the arrangement when the rules change, not the engagement merely because
+  a policy, schedule or rate changed.
 - **Pattern:** a recurring rule that can create assignments. It does not create
   expected work until occurrences are materialized as published assignments.
 - **Duty:** one logical occurrence, which may contain multiple physical
   assignment segments (for example a split shift).
-- **Exception:** explicit leave or absence, with a request/approval state.
+- **Exception:** a recorded leave or absence, with a request/approval state.
+  Show Leave / Absence to operators; exception is only the common API term.
+- **Review:** a saved time calculation with the input revisions and actor, not
+  payroll approval or an instruction to pay.
 
 ## Rules that prevent surprising results
 
@@ -300,6 +314,21 @@ See [API.md](API.md#leave-entitlements-and-balances) for a complete example
 and [examples/workforce-extensions.mjs](examples/workforce-extensions.mjs)
 for an executable workflow. No inferred legal entitlement, salary rate,
 or conversion of one leave day into a fixed number of working hours is built in.
+
+## Use reviewed time in compensation
+
+Use an approved, current review for a selected person/engagement and period.
+The time engine provides planned/observed active and standby durations,
+credited time, paid/unpaid leave and absence, distinct duty counts, overtime
+classes and tiers, and classified interval entries. Choose the quantities
+the applicable monetary rule actually pays for. Not every worked or credited
+hour is automatically payable, and overlapping labels are not extra hours.
+
+See [WORKFLOW.md](WORKFLOW.md#7-connect-compensation) for the handoff:
+matching the reviewed period, checking unresolved evidence, selecting units,
+and retaining the review and compensation-rule revisions. Compensation
+owns the monetary formulas, multipliers, stacking of premiums, rounding,
+salary proration, deductions and payment.
 
 ## Integration and storage
 

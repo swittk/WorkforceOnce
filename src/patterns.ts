@@ -108,6 +108,7 @@ export function patternResource(runner: Runner) {
     materialize(
       input: CommandContext & {
         readonly id: string;
+        /** Revision of the recurring pattern being materialized; rejects a changed definition. */
         readonly expectedRevision: number;
         readonly window: Interval;
         readonly state?: 'draft' | 'published';

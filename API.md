@@ -1,14 +1,44 @@
 # API
 
-createWorkforce({ store, scopeId, actorId?, defaultTimeZone?, defaultEngagementId?, defaultAssignmentState?, clock? }) returns a resource facade.
-The scope identifies an application workspace or tenant. People and engagements
-are external IDs; an engagement is an independent working relationship whose
-policies and thresholds apply.
+createWorkforce({ store, scopeId, actorId?, defaultTimeZone?, defaultEngagementId?, defaultAssignmentState?, clock? })
+returns the Workforce facade. createWorkforceFromRows({ rows, ...options })
+constructs the standard generic optimistic store and returns that same
+facade. The provider chooses its physical storage layout.
 
-Mutations take commandId and an actorId unless the authenticated actor is bound to the facade. A command cannot override a different bound actor. Reusing a command
-ID with identical input returns the original result, or resumes its saved plan if interrupted. Changed input conflicts.
-Corrections take expectedRevision and a nonempty reason. The pre-release
-contract has one current shape, without legacy aliases.
+The scope identifies an application workspace or tenant. People use external
+IDs. An engagement is an independent working relationship for separate
+contractual time accounting; most people use one default engagement.
+An arrangement is its effective-dated configuration, not a work assignment.
+
+## Mutation identity and concurrency
+
+| Field                      | What to supply                                                                           |
+| -------------------------- | ---------------------------------------------------------------------------------------- |
+| id                         | Stable record identity. Not a command identity.                                          |
+| commandId                  | A new identity for each new intended mutation, unique within the scope across resources. |
+| expectedRevision           | The revision of the record the operator read before deciding to change it.               |
+| expectedAssignmentRevision | The exact published plan revision being confirmed as observed attendance.                |
+| expectedInputKey           | Optional identity of the time calculation the operator reviewed before approval.         |
+
+Bind the authenticated actor to the facade, or supply actorId on the
+mutation. A command cannot override a different bound actor. Retry a
+prepared or completed command with the same operation, authored input
+and effective actor. The saved plan resumes or the exact original result
+returns, even if the record has subsequently changed. A reused prepared or
+completed command key with different input rejects IDEMPOTENCY_CONFLICT.
+A new decision needs a new commandId. Preserve uncertain commands durably;
+do not silently rebuild a partially applied batch.
+
+New records start at revision 1. Revisions increase on changes; mutations
+check the expected revision before publishing changes. A stale revision
+or incompatible state rejects the new action. Reload, show the current
+value and ask the operator to decide again; do not automatically replace
+expectedRevision and retry. Corrections take a nonempty reason.
+For a linked attendance record, assignmentRevision is the retained plan
+revision (also an optional check when recording against a plan), not
+the attendance record's own revision. On reapproval, expectedRevision
+refers to the reopened review record and expectedInputKey to the displayed
+calculation. Neither is a database-wide lock.
 
 The supplied store chooses its write guarantee. Optimistic persistence is
 the default; an atomic store advertises guarantee: 'atomic' and publishes the
@@ -28,6 +58,9 @@ indexed reads.
 | exceptions                                    | record, approve, reject, cancel, get, find, history                                                                   |
 | time                                          | calculate, summarize, summarizePeople, entries                                                                        |
 | reviews                                       | approve, approveMany, reopen, status, get, find, history                                                              |
+| query                                         | Load selected roster, attendance, exception and calculation views                                                     |
+| constraints                                   | check                                                                                                                 |
+| leaveBalances                                 | create, grant, accrue, adjust, carryForward, request, balance, get, find, history                                     |
 
 Definitions and policies use explicit full values on revision. Creation defaults
 are normalized to the canonical persisted shape. Policy and calendar references
@@ -260,7 +293,7 @@ calendar classifications are null. Genuine unresolved evidence still blocks a
 normal approval, but never other workforce operations.
 
 approveMany accepts a shared startMs/endMs and values of
-{ id, personId, engagementId, expectedRevision?, acknowledgement? }. It uses one
+{ id, personId, engagementId, expectedRevision?, expectedInputKey?, acknowledgement? }. It uses one
 observed fact set and returns approved and skipped targets. Unresolved targets
 do not prevent ready engagements from being approved. A conflicting record
 revision must still be resolved, not bypassed. Relevant concurrent changes can
@@ -274,10 +307,12 @@ not certification of complete time or payroll eligibility. Reopening retains
 the old snapshot in history, and reapproval requires the reopened revision.
 Corrections after approval make affected reviews stale.
 
-Compensation should inspect unresolved issues, unclassified quantities and any acknowledgement on a current approved snapshot, join person/engagement
-and classification references to effective rates, and preserve the review ID
-and revision in its result. WorkforceOnce calculates quantities; compensation
-rules determine money.
+Compensation should inspect unresolved issues, unclassified quantities and any
+acknowledgement on a current approved snapshot, join person/engagement and
+classification references to effective rates, and preserve review identity,
+revision, input key and applied rule revisions. See [WORKFLOW.md](WORKFLOW.md#7-connect-compensation)
+for quantity selection and provenance. WorkforceOnce calculates quantities;
+compensation rules determine money.
 
 ## Configure overtime
 

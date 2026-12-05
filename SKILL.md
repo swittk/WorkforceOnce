@@ -88,10 +88,13 @@ policy thresholds ending in Minutes use minutes.
   never automatically records actual attendance.
 - A confirmed plan pins its exact revision. Do not re-confirm to overwrite
   changed actual time; use correct with the actual record's revision.
-- Each mutation needs a stable commandId. Reuse it only for the same operation
+- Each mutation needs a stable commandId identifying one intended action, not
+  the record ID. Generate once at the action boundary; reuse only for the same operation
   and input. After an ambiguous or interrupted response, retry that exact
   command, not a new identity.
-- Check expectedRevision when revising, publishing or cancelling.
+- Pass the displayed record's revision as expectedRevision when revising,
+  publishing or cancelling. On conflict reload and ask for a new decision;
+  never automatically substitute a fresh revision.
   confirmAssignment/confirmAssignments use expectedAssignmentRevision. Configuration revise replaces
   the complete value; attendance.correct is a partial patch.
 - Leave is authorized time off; absence is recorded nonattendance. Supply
@@ -198,7 +201,8 @@ summaries and dimensional totals are not additive across overlaps.
 
 A normal review uses the complete calculation and rejects blocking issues.
 Show them to the operator; resolve them or require a deliberate reasoned
-acknowledgement of the exact calculationInputKey. Use expectedInputKey to approve the displayed calculation.
+acknowledgement of the exact calculationInputKey. Use expectedInputKey to approve the displayed calculation; it is distinct
+from the review record revision.
 WorkforceReviewError returns the current issues and key; groupWorkIssues
 preserves the original evidence. Reject empty targets (NO_WORK_FACTS) except
 for applicable zero-hour arrangements. For reapproval, reopen the
@@ -211,11 +215,25 @@ its inputs and unresolved issues, and apply host-owned effective rates. Do
 not add currency, payroll eligibility, leave balances, labor-law defaults,
 or employee management to this library.
 
+## Compensation handoff
+
+Use a current approved review for the selected period and relationship.
+Check unresolved evidence, acknowledgements and required classification
+coverage. Pick the monetary rule's actual time/count basis; overlapping
+labels and independent standby/active quantities are not additive elapsed
+hours. Planned intervals require the reviewed assignment revisions; actual
+intervals and their classifications are in the saved calculation. Preserve
+review ID, revision and input key alongside applied rate/rule identities.
+Never treat creditedMs or a duty count as automatic monetary entitlement.
+See [WORKFLOW.md](WORKFLOW.md#7-connect-compensation) for the basis mapping
+and review/statement lifecycle. The host owns compensation and payment.
+
 ## Storage adapters
 
 Prefer the library-owned generic row helper for a new ordinary adapter:
 createWorkforceFromRows({ rows, scopeId, actorId, defaultTimeZone }).
-Install workforceRowColumns/workforceRowIndexes for current/unified rows;
+The row provider chooses physical collection names and count. Install
+workforceRowColumns/workforceRowIndexes for current/unified rows;
 use workforceJournalRowColumns/workforceJournalRowIndexes for separate
 history/receipt storage, and supply
 native indexed list, locked insert and versioned replace. Do not invent

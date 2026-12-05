@@ -33,8 +33,9 @@ const workforce = createWorkforceFromRows({
 });
 ```
 
-Install the columns and indexes from the exported descriptors in one
-physical table/collection, or separate current rows from journal rows.
+The provider chooses physical collection names and count. Install the
+columns and indexes from the exported descriptors in one physical
+table/collection, or separate current rows from journal rows.
 workforceRowRole(kind) distinguishes current, history and command rows.
 The minimal workforceJournalRowColumns/workforceJournalRowIndexes are
 sufficient for history and receipts, together or in separate collections. Only scopeId, kind, rowKey, version and valueJson

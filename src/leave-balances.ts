@@ -157,6 +157,7 @@ export function leaveBalanceResource(runner: Runner) {
     grant(
       input: CommandContext & {
         readonly id: string;
+        /** Revision of the leave account the caller read; rejects competing changes to entitlement capacity. */
         readonly expectedRevision: number;
         readonly grant: LeaveGrant;
         readonly reason: string;
@@ -179,6 +180,7 @@ export function leaveBalanceResource(runner: Runner) {
     accrue(
       input: CommandContext & {
         readonly id: string;
+        /** Revision of the leave account the caller read; rejects competing changes to entitlement capacity. */
         readonly expectedRevision: number;
         readonly scheduleId: string;
         readonly quantity: number;
@@ -242,6 +244,7 @@ export function leaveBalanceResource(runner: Runner) {
     adjust(
       input: CommandContext & {
         readonly id: string;
+        /** Revision of the leave account the caller read; rejects competing changes to entitlement capacity. */
         readonly expectedRevision: number;
         readonly grantId: string;
         readonly quantity: number;
@@ -283,6 +286,7 @@ export function leaveBalanceResource(runner: Runner) {
     carryForward(
       input: CommandContext & {
         readonly id: string;
+        /** Revision of the leave account the caller read; rejects competing changes to entitlement capacity. */
         readonly expectedRevision: number;
         readonly sourceGrantId: string;
         readonly grantId: string;
@@ -356,6 +360,7 @@ export function leaveBalanceResource(runner: Runner) {
     request(
       input: CommandContext & {
         readonly accountId: string;
+        /** Revision of the leave account the caller read; rejects competing changes to entitlement capacity. */
         readonly expectedRevision: number;
         readonly requestId: string;
         readonly quantity: number;

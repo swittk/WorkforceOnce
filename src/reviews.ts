@@ -26,6 +26,7 @@ export interface ReviewAcknowledgement {
 /** New review ID, or the expected revision of a reopened review, plus optional acknowledgement. */
 export interface ReviewTarget {
   readonly id: string;
+  /** Omit for a new review; supply the current reopened review revision for reapproval. */
   readonly expectedRevision?: number;
   /** If supplied, approve only the exact calculation the caller displayed. */
   readonly expectedInputKey?: string;
@@ -212,6 +213,7 @@ export function reviewResource(runner: Runner) {
     reopen(
       input: CommandContext & {
         readonly id: string;
+        /** Revision of the saved review being reopened; not the calculation input key. */
         readonly expectedRevision: number;
         readonly reason: string;
       },

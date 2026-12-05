@@ -25,6 +25,7 @@ export function exceptionResource(runner: Runner) {
     operation: string,
     input: CommandContext & {
       readonly id: string;
+      /** Revision of the record the caller read; do not substitute a newly fetched revision after a conflict. */
       readonly expectedRevision: number;
       readonly reason: string;
     },
@@ -94,6 +95,7 @@ export function exceptionResource(runner: Runner) {
     approve(
       input: CommandContext & {
         readonly id: string;
+        /** Revision of the record the caller read; do not substitute a newly fetched revision after a conflict. */
         readonly expectedRevision: number;
         readonly reason: string;
       },
@@ -104,6 +106,7 @@ export function exceptionResource(runner: Runner) {
     reject(
       input: CommandContext & {
         readonly id: string;
+        /** Revision of the record the caller read; do not substitute a newly fetched revision after a conflict. */
         readonly expectedRevision: number;
         readonly reason: string;
       },
@@ -114,6 +117,7 @@ export function exceptionResource(runner: Runner) {
     cancel(
       input: CommandContext & {
         readonly id: string;
+        /** Revision of the record the caller read; do not substitute a newly fetched revision after a conflict. */
         readonly expectedRevision: number;
         readonly reason: string;
       },

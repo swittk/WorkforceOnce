@@ -21,8 +21,8 @@ export interface WorkforceOptions {
   /** IANA zone used when no applicable arrangement or explicit zone supplies one; final fallback UTC. */
   readonly defaultTimeZone?: string;
   /**
-   * Fallback relationship ID when none applies; otherwise default. Multiple applicable
-   * relationships require an explicit choice.
+   * Fallback engagement ID when no applicable arrangement supplies one; defaults
+   * to the string "default". Multiple applicable relationships require an explicit choice.
    */
   readonly defaultEngagementId?: string;
   /**

@@ -77,7 +77,11 @@ function movedRosterDate(old: WorkAssignment, startMs: number, timeZone: string)
 }
 async function publishAssignment(
   session: Session,
-  input: { readonly id: string; readonly expectedRevision: number },
+  input: {
+    readonly id: string;
+    /** Revision of the record the caller read; do not substitute a newly fetched revision after a conflict. */
+    readonly expectedRevision: number;
+  },
 ) {
   const old = await session.get('assignments', input.id);
   editable(old);
@@ -184,8 +188,14 @@ export function assignmentResource(runner: Runner) {
         return result;
       });
     },
-    /** Make a draft assignment expected work, using its current revision. */
-    publish(input: CommandContext & { readonly id: string; readonly expectedRevision: number }) {
+    /** Publish the draft at the revision the caller reviewed; do not publish a newer unseen plan. */
+    publish(
+      input: CommandContext & {
+        readonly id: string;
+        /** Revision of the record the caller read; do not substitute a newly fetched revision after a conflict. */
+        readonly expectedRevision: number;
+      },
+    ) {
       return runner.run('assignments.publish', input, (session) =>
         publishAssignment(session, input),
       );
@@ -193,7 +203,11 @@ export function assignmentResource(runner: Runner) {
     /** Publish selected draft assignments using their individual expected revisions. */
     publishMany(
       input: CommandContext & {
-        readonly values: readonly { readonly id: string; readonly expectedRevision: number }[];
+        readonly values: readonly {
+          readonly id: string;
+          /** Revision of the record the caller read; do not substitute a newly fetched revision after a conflict. */
+          readonly expectedRevision: number;
+        }[];
       },
     ) {
       return runner.run('assignments.publishMany', input, async (session) => {
@@ -216,6 +230,7 @@ export function assignmentResource(runner: Runner) {
     reschedule(
       input: CommandContext & {
         readonly id: string;
+        /** Revision of the record the caller read; do not substitute a newly fetched revision after a conflict. */
         readonly expectedRevision: number;
         readonly startMs: number;
         readonly endMs: number;
@@ -253,6 +268,7 @@ export function assignmentResource(runner: Runner) {
     cancel(
       input: CommandContext & {
         readonly id: string;
+        /** Revision of the record the caller read; do not substitute a newly fetched revision after a conflict. */
         readonly expectedRevision: number;
         readonly reason: string;
       },
@@ -327,8 +343,16 @@ export function assignmentResource(runner: Runner) {
      */
     swap(
       input: CommandContext & {
-        readonly first: { readonly id: string; readonly expectedRevision: number };
-        readonly second: { readonly id: string; readonly expectedRevision: number };
+        readonly first: {
+          readonly id: string;
+          /** Revision of the record the caller read; do not substitute a newly fetched revision after a conflict. */
+          readonly expectedRevision: number;
+        };
+        readonly second: {
+          readonly id: string;
+          /** Revision of the record the caller read; do not substitute a newly fetched revision after a conflict. */
+          readonly expectedRevision: number;
+        };
         readonly reason: string;
       },
     ) {

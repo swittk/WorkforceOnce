@@ -33,6 +33,7 @@ export interface StoreRead {
 export type StoreChange = {
   [K in Table]: {
     readonly table: K;
+    /** Required prior record revision; null means insert a new identity. */
     readonly expectedRevision: number | null;
     readonly value: Tables[K];
   };

@@ -1,4 +1,4 @@
-# Initial contract
+# Domain scope
 
 WorkforceOnce owns plans, actual work evidence, explicit time off, effective working arrangements, deterministic time accounting, explicit work/rest constraints, optional leave entitlement balances and approval of reproducible results.
 

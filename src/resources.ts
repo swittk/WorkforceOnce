@@ -236,6 +236,7 @@ export function configResource<K extends ConfigTable>(runner: Runner, table: K) 
     revise(
       input: CommandContext & {
         readonly id: string;
+        /** Revision of the record the caller read; do not substitute a newly fetched revision after a conflict. */
         readonly expectedRevision: number;
         readonly value: Data<Tables[K]>;
         readonly reason: string;

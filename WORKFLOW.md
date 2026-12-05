@@ -6,9 +6,10 @@ Do not create a second employee directory or reimplement the time engine.
 ## 1. Connect storage once
 
 For a new durable integration, implement the generic WorkforceRowStore
-and install the published row columns and index requirements. One generic
-collection can hold all logical kinds, or current rows and journal rows
-can be stored separately without changing the facade. See [STORAGE.md](STORAGE.md).
+and install the published row columns and index requirements. The library
+does not prescribe physical class names or count. One collection can hold
+all logical kinds; current rows, archived revisions and command receipts
+can also be physically separated without changing the facade. See [STORAGE.md](STORAGE.md).
 
 ```ts
 const workforce = createWorkforceFromRows({
@@ -120,20 +121,27 @@ zero-quantity result, consistent with bulk approval.
 
 ## 5. Preserve action identity and revisions
 
-Every mutation receives a stable commandId. Generate it at the application
-action boundary (not on every HTTP retry). Persist the exact input while
+Every mutation receives a stable commandId, the idempotency key for that
+operation. This is separate from the record ID. Generate it once at the
+application action boundary (not on every HTTP retry). Persist the exact input while
 the outcome is uncertain, including across client/server restart if needed.
 Resend that same command and input after WRITE_INTERRUPTED or a lost response.
-An optimistic prefix may already have applied. Do not build a new command
+An optimistic prefix may already have applied. A completed retry returns
+the original result, not the latest revision. Reusing a saved command key
+for a different operation, input or effective actor is a conflict. Do not
+build a new command
 from partly changed records and call that recovery.
 
-Carry expectedRevision from the record displayed in the UI. For
+Carry expectedRevision from the record displayed in the UI (new records
+start at revision 1). For
 confirmAssignment, use expectedAssignmentRevision from the published plan.
 An attendance assignmentRevision identifies the historical plan linked by
 that observation; it is not the actual record's revision. On a genuine
 REVISION_CONFLICT reload and show the change before making a new decision.
 Do not overwrite another user's changes by silently taking a fresh revision.
-For an interrupted command, also inspect WorkforceCommandError.confirmedWrites
+The optional expectedInputKey serves the analogous purpose for an approved
+calculation, which can depend on many records. For an interrupted command,
+also inspect WorkforceCommandError.confirmedWrites
 and totalWrites: even a conflict can occur after earlier writes. Distinguish
 command replay from an explicitly authorized new correction.
 
@@ -167,3 +175,60 @@ errors, and cancellation/attendance/reapproval.
 Use the storage conformance suite for the exact durable provider. Then test
 real end-to-end workflows, restart/retry, authorization and native indexes
 in your application. Do not infer production readiness from the memory demo.
+
+## 7. Connect compensation
+
+WorkforceOnce supplies time facts and classifications, not monetary
+entitlements or rates. Choose the input for the actual compensation rule.
+
+| Compensation basis         | Workforce evidence                                                                                 |
+| -------------------------- | -------------------------------------------------------------------------------------------------- |
+| Hourly worked time         | workedMs, or work entries for specific activities/locations/intervals                              |
+| Planned-hour guarantee     | plannedWorkMs; published assignment revisions for exact eligible intervals                         |
+| On-call allowance          | plannedStandbyMs or standbyMs and the applicable standby evidence                                  |
+| Per-duty allowance         | plannedDutyCount, attendedDutyCount or workedDutyCount, chosen deliberately                        |
+| Overtime and premiums      | overtime classes, overtimeByCategory, overtimeByTier, derived codes, day kind and detailed entries |
+| Paid time off              | paidLeaveMs, paidAbsenceMs, creditedBreakMs, exception reason and explicit entry paid status       |
+| Entitlement administration | leaveBalances; leave days or minutes are not automatically payable hours                           |
+
+Begin with reviews.status(reviewId). Verify the scope, person/engagement
+and exact requested period, approved state, freshness, and the suitability
+of the saved evidence for the pay rule. An acknowledgement records
+unresolved evidence, not complete payroll eligibility. Do not treat
+unclassified time as regular time merely because a review is approved.
+The compensation workflow decides what it accepts; an automatic pipeline
+should normally reject unresolved/acknowledged results and any classification
+missing for its chosen rule.
+
+Use the saved snapshot, not a new mix of current quantities. Entries retain
+physical kind, time class, day kind, codes, tier, policy revision, source
+IDs, activity/location IDs, quantityMs and creditedMs. For a combined
+classification (for example nighttime overtime at a particular location),
+select the corresponding entries rather than multiplying or adding
+independent summary dimensions. Codes, activities and locations can overlap;
+when an exact pairing among overlapping source records matters, resolve the
+specific source IDs against the snapshot input revisions. The entries contain
+the reconciled observed/exception/break/standby intervals, not a separate
+planned-interval ledger. Obtain exact planned intervals from the referenced
+published assignment revisions, remove their planned breaks, clip to the
+period and union them. Historical facts remain accessible through resource
+history. Reject missing or changed relevant current evidence when preparing
+a new current statement.
+
+Duty counts measure logical planned or positively attended/worked duties,
+not proof that every scheduled segment was completed. Per-activity duty
+counts may overlap. Use the source duty/assignment identities and recorded
+evidence when a monetary rule requires completion, another attribution
+dimension or an explicit exception. Across distinct engagements, contractual
+quantities are independent; use person-level physical unions where the rule
+requires elapsed person time. Standby can coexist with active work.
+Do not blindly sum labels, premiums, credit and physical duration.
+
+Persist the review ID, revision and input key with the resulting statement,
+alongside the selected basis, units, source/rate identities and compensation
+rule version. The snapshot remains historical; a later correction makes
+it stale but does not rewrite a finalized financial result. A freshness
+check is an observed check, not a transaction spanning both systems.
+Use the host's explicit regeneration/adjustment lifecycle rather than
+silently rewriting financial history. Currency, salary proration, rate
+selection, premium stacking, legal policy and payment belong to the host.
