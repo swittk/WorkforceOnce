@@ -49,7 +49,7 @@ test('unpaid break separates presence from work and expected time', () => {
     records: [record('actual', start, finish, { breaks: [lunch] })],
   });
   assertHours(summary(calculate(input)), {
-    plannedMs: 8,
+    plannedWorkMs: 8,
     workedMs: 8,
     regularMs: 8,
     creditedMs: 8,
@@ -63,7 +63,7 @@ test('unpaid break separates presence from work and expected time', () => {
 test('credited paid break never creates physical work or daily overtime', () => {
   const input = facts(
     { records: [record('actual', start, finish, { breaks: [{ ...lunch, paid: true }] })] },
-    { paidBreaks: 'include', dailyThresholdMinutes: 480 },
+    { creditPaidBreaks: true, dailyThresholdMinutes: 480 },
   );
   assertHours(summary(calculate(input)), {
     workedMs: 8,
@@ -76,9 +76,12 @@ test('credited paid break never creates physical work or daily overtime', () => 
 });
 
 test('excluded paid break retains its observed designation', () => {
-  const input = facts({
-    records: [record('actual', start, finish, { breaks: [{ ...lunch, paid: true }] })],
-  });
+  const input = facts(
+    {
+      records: [record('actual', start, finish, { breaks: [{ ...lunch, paid: true }] })],
+    },
+    { creditPaidBreaks: false },
+  );
   assertHours(summary(calculate(input)), {
     workedMs: 8,
     creditedMs: 8,
@@ -145,7 +148,7 @@ test('work outside the plan is not automatically overtime', () => {
     { dailyThresholdMinutes: 480 },
   );
   assertHours(summary(calculate(input)), {
-    plannedMs: 4,
+    plannedWorkMs: 4,
     workedMs: 6,
     outsidePlanMs: 2,
     regularMs: 6,
@@ -154,13 +157,9 @@ test('work outside the plan is not automatically overtime', () => {
 });
 
 test('unscheduled work under an unrestricted arrangement remains ordinary work', () => {
-  const input = facts(
-    { records: [record('actual', start, MONDAY + 14 * HOUR)] },
-    {},
-    { expectation: { kind: 'none' } },
-  );
+  const input = facts({ records: [record('actual', start, MONDAY + 14 * HOUR)] }, {}, {});
   assertHours(summary(calculate(input)), {
-    plannedMs: 0,
+    plannedWorkMs: 0,
     workedMs: 6,
     regularMs: 6,
     dailyOvertimeMs: 0,
@@ -172,7 +171,7 @@ test('missing attendance is unresolved expected time rather than confirmed absen
   const result = calculate(
     facts({ assignments: [assignment('plan', start, finish, { breaks: [lunch] })] }),
   );
-  assertHours(summary(result), { plannedMs: 8, workedMs: 0, absenceMs: 0, unexplainedMs: 8 });
+  assertHours(summary(result), { plannedWorkMs: 8, workedMs: 0, absenceMs: 0, unexplainedMs: 8 });
   assert.ok(result.issues.some((issue) => issue.severity === 'blocking'));
 });
 
@@ -203,7 +202,7 @@ test('full-day leave uses expected work intervals, never 24 elapsed hours', () =
     ],
   });
   assertHours(summary(calculate(input)), {
-    plannedMs: 8,
+    plannedWorkMs: 8,
     workedMs: 0,
     paidLeaveMs: 8,
     unexplainedMs: 0,
@@ -414,7 +413,7 @@ test('voided records and unpublished plans contribute no actual or expected time
     }),
   );
   for (const total of result.summaries)
-    assertHours(total, { plannedMs: 0, workedMs: 0, unexplainedMs: 0 });
+    assertHours(total, { plannedWorkMs: 0, workedMs: 0, unexplainedMs: 0 });
 });
 
 test('time-window labels are additive dimensions, not additional physical time', () => {

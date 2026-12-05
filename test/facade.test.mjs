@@ -16,7 +16,7 @@ const summary = (calculation) => {
   return result;
 };
 
-async function fixture({ expectation = { kind: 'none' }, weeklyThresholdMinutes } = {}) {
+async function fixture({ weeklyThresholdMinutes } = {}) {
   const store = createMemoryStore();
   let serial = 0;
   let tick = 0;
@@ -38,7 +38,7 @@ async function fixture({ expectation = { kind: 'none' }, weeklyThresholdMinutes 
     dailyThresholdMinutes: 480,
     ...(weeklyThresholdMinutes === undefined ? {} : { weeklyThresholdMinutes }),
     weekStartsOn: 1,
-    paidBreaks: 'exclude',
+    creditPaidBreaks: false,
     latenessToleranceMinutes: 0,
     windows: [],
   });
@@ -50,7 +50,6 @@ async function fixture({ expectation = { kind: 'none' }, weeklyThresholdMinutes 
     timeZone: 'UTC',
     calendarId: 'calendar-a',
     policyId: 'policy-a',
-    expectation,
   });
   return { workforce, command, store };
 }
@@ -223,7 +222,7 @@ test('confirmation requires a published exact revision and rescheduling leaves a
     breaks: [{ startMs: at('12:00'), endMs: at('13:00'), paid: false }],
   });
   await assert.rejects(
-    workforce.attendance.confirm({
+    workforce.attendance.confirmAssignment({
       ...command('confirm-draft'),
       id: 'actual-a',
       assignmentId: draft.id,
@@ -240,7 +239,7 @@ test('confirmation requires a published exact revision and rescheduling leaves a
     errorCode('IDEMPOTENCY_CONFLICT'),
   );
   await assert.rejects(
-    workforce.attendance.confirm({
+    workforce.attendance.confirmAssignment({
       ...command('confirm-old'),
       id: 'actual-a',
       assignmentId: published.id,
@@ -248,13 +247,13 @@ test('confirmation requires a published exact revision and rescheduling leaves a
     }),
     errorCode('REVISION_CONFLICT'),
   );
-  const actual = await workforce.attendance.confirm({
+  const actual = await workforce.attendance.confirmAssignment({
     ...command('confirm'),
     id: 'actual-a',
     assignmentId: published.id,
     expectedAssignmentRevision: published.revision,
   });
-  const repeated = await workforce.attendance.confirm({
+  const repeated = await workforce.attendance.confirmAssignment({
     ...command('confirm-again'),
     id: 'unused-confirmation-id',
     assignmentId: published.id,
@@ -279,7 +278,7 @@ test('confirmation requires a published exact revision and rescheduling leaves a
   assert.equal(actual.startMs, at('09:00'));
   assert.equal(actual.breaks[0].startMs, at('12:00'));
   await assert.rejects(
-    workforce.attendance.confirm({
+    workforce.attendance.confirmAssignment({
       ...command('reconfirm'),
       id: 'actual-new',
       assignmentId: rescheduled.id,
@@ -298,7 +297,7 @@ test('a stale second assignment rejects the entire swap; a valid swap preserves 
     engagementId: 'engagement-b',
     state: 'published',
   });
-  const actual = await workforce.attendance.confirm({
+  const actual = await workforce.attendance.confirmAssignment({
     ...command('confirm'),
     id: 'actual-a',
     assignmentId: first.id,
@@ -406,7 +405,7 @@ test('event source identities deduplicate retries and an open record closes thro
 });
 
 test('approved date-based leave credits the published work interval after its breaks', async () => {
-  const { workforce, command } = await fixture({ expectation: { kind: 'assignments' } });
+  const { workforce, command } = await fixture({});
   await assignment(workforce, command, {
     state: 'published',
     breaks: [{ startMs: at('12:00'), endMs: at('13:00'), paid: false }],
@@ -430,7 +429,7 @@ test('approved date-based leave credits the published work interval after its br
   });
   assert.equal(approved.state, 'approved');
   const calculation = await workforce.time.calculate(query);
-  assert.equal(summary(calculation).plannedMs, 7 * hour);
+  assert.equal(summary(calculation).plannedWorkMs, 7 * hour);
   assert.equal(summary(calculation).workedMs, 0);
   assert.equal(summary(calculation).paidLeaveMs, 7 * hour);
   assert.equal(summary(calculation).creditedMs, 7 * hour);

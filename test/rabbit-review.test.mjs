@@ -351,7 +351,7 @@ test('confirmation namespaces are reserved and import replay retains the origina
     source: { system: 'clock', id: 'actual' },
   });
   assert.equal(original.assignmentRevision, 1);
-  const confirmed = await workforce.attendance.confirm({
+  const confirmed = await workforce.attendance.confirmAssignment({
     ...command('confirm'),
     id: 'confirmed',
     assignmentId: 'plan',
@@ -359,7 +359,7 @@ test('confirmation namespaces are reserved and import replay retains the origina
   });
   assert.equal(confirmed.endMs - confirmed.startMs, 8 * HOUR);
   assert.deepEqual(
-    await workforce.attendance.confirm({
+    await workforce.attendance.confirmAssignment({
       ...command('confirm-again'),
       id: 'another',
       assignmentId: 'plan',

@@ -185,11 +185,7 @@ test('a correction validates any newly attached assignment identity, owner and r
 
 async function reviewSetup(store = createMemoryStore()) {
   const runner = createRunner({ store, scopeId: 'example', clock: () => start + 12 * HOUR });
-  const initial = facts(
-    {},
-    { dailyThresholdMinutes: 480, weeklyThresholdMinutes: 2400 },
-    { expectation: { kind: 'none' } },
-  );
+  const initial = facts({}, { dailyThresholdMinutes: 480, weeklyThresholdMinutes: 2400 }, {});
   for (const table of ['calendars', 'policies', 'arrangements']) {
     for (const entity of initial[table]) {
       const { scopeId, revision, createdAtMs, updatedAtMs, ...value } = entity;
@@ -485,7 +481,7 @@ test('correction preserves an unchanged historical assignment link after resched
     engagementId: 'engagement-b',
     ...common,
   });
-  const actual = await attendance.confirm({
+  const actual = await attendance.confirmAssignment({
     ...command('confirm'),
     id: 'actual',
     assignmentId: plan.id,

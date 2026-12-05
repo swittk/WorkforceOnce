@@ -37,7 +37,7 @@ async function workflow(store) {
       { id: 'b', personId: 'person-b', startMs: start, endMs: start + 2 * HOUR },
     ],
   });
-  const confirmed = await w.attendance.confirmMany({
+  const confirmed = await w.attendance.confirmAssignments({
     commandId: 'confirm',
     values: [
       { assignmentId: 'a', expectedAssignmentRevision: plans[0].revision },

@@ -11,12 +11,14 @@ export type MutableSummary = { -readonly [K in keyof WorkSummary]: WorkSummary[K
   byLocation: Record<string, number>;
   plannedDutiesByActivity: Record<string, number>;
   workedDutiesByActivity: Record<string, number>;
+  attendedDutiesByActivity: Record<string, number>;
 };
 export function emptySummary(group: FactGroup): MutableSummary {
   return {
     personId: group.personId,
     engagementId: group.engagementId,
-    plannedMs: 0,
+    plannedWorkMs: 0,
+    plannedStandbyMs: 0,
     workedMs: 0,
     creditedMs: 0,
     regularMs: 0,
@@ -25,17 +27,22 @@ export function emptySummary(group: FactGroup): MutableSummary {
     weeklyOvertimeMs: 0,
     breakMs: 0,
     paidBreakMs: 0,
+    creditedBreakMs: 0,
+    disputedBreakMs: 0,
     standbyMs: 0,
     paidLeaveMs: 0,
     unpaidLeaveMs: 0,
     absenceMs: 0,
+    paidAbsenceMs: 0,
     outsidePlanMs: 0,
     unexplainedMs: 0,
     assignmentCount: 0,
     plannedDutyCount: 0,
     workedDutyCount: 0,
+    attendedDutyCount: 0,
     plannedDutiesByActivity: Object.create(null),
     workedDutiesByActivity: Object.create(null),
+    attendedDutiesByActivity: Object.create(null),
     byDayKind: { workday: 0, 'rest-day': 0, holiday: 0 },
     byCode: Object.create(null) as Record<string, number>,
     byActivity: Object.create(null) as Record<string, number>,
@@ -109,7 +116,7 @@ export function makeEntry(
   dimensions: EntryAttribution,
   kind: WorkEntry['kind'],
   timeClass: WorkEntry['timeClass'],
-  paid: boolean,
+  paid: boolean | null,
   credited: boolean,
 ): WorkEntry {
   const quantityMs = interval.endMs - interval.startMs;
@@ -137,7 +144,7 @@ export function addQuantity(
   timeClass: WorkEntry['timeClass'],
   duration: number,
   creditedMs: number,
-  paid: boolean,
+  paid: boolean | null,
   dayKind: DayKind | null,
 ): void {
   summary.creditedMs += creditedMs;
@@ -150,12 +157,17 @@ export function addQuantity(
     if (dayKind !== null) summary.byDayKind[dayKind] += duration;
   } else if (kind === 'break') {
     summary.breakMs += duration;
-    if (paid) summary.paidBreakMs += duration;
+    if (paid === true) summary.paidBreakMs += duration;
+    else if (paid === null) summary.disputedBreakMs += duration;
+    summary.creditedBreakMs += creditedMs;
   } else if (kind === 'standby') summary.standbyMs += duration;
   else if (kind === 'leave') {
     if (paid) summary.paidLeaveMs += duration;
     else summary.unpaidLeaveMs += duration;
-  } else summary.absenceMs += duration;
+  } else {
+    summary.absenceMs += duration;
+    if (paid) summary.paidAbsenceMs += duration;
+  }
 }
 function addDimension(totals: Record<string, number>, id: string, duration: number): void {
   totals[id] = (totals[id] ?? 0) + duration;

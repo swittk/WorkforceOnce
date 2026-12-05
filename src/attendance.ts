@@ -283,8 +283,8 @@ export function attendanceResource(runner: Runner) {
      * Explicitly accept the exact published assignment as actual attendance, including its breaks
      * and revision. Use record when actual times differ.
      */
-    confirm(input: CommandContext & ConfirmationInput) {
-      return runner.run('attendance.confirm', input, async (session) =>
+    confirmAssignment(input: CommandContext & ConfirmationInput) {
+      return runner.run('attendance.confirmAssignment', input, async (session) =>
         confirmAssignment(
           session,
           input,
@@ -296,8 +296,8 @@ export function attendanceResource(runner: Runner) {
      * Confirm several published assignments at their individual expected revisions; each assignment
      * has one confirmation identity.
      */
-    confirmMany(input: CommandContext & { readonly values: readonly ConfirmationInput[] }) {
-      return runner.run('attendance.confirmMany', input, async (session) => {
+    confirmAssignments(input: CommandContext & { readonly values: readonly ConfirmationInput[] }) {
+      return runner.run('attendance.confirmAssignments', input, async (session) => {
         const assignments = new Set<string>(),
           ids = new Set<string>();
         const sources: SourceRef[] = [];

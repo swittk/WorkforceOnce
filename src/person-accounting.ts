@@ -1,16 +1,18 @@
 import type { PersonWorkSummary, WorkSummary, WorkIssue, Interval } from './model.js';
 import { overlap, sweepActiveTime, type TimeSpan, type ActiveSpans } from './accounting-sweep.js';
 import { sourceIds } from './accounting-output.js';
+import { sumDurationMs, unionIntervals } from './intervals.js';
 
 /** Common single-engagement path: the existing quantities already are physical unions. */
 export function personSummaryFromEngagement(summary: WorkSummary): PersonWorkSummary {
   return {
     personId: summary.personId,
     engagementIds: [summary.engagementId],
-    plannedMs: summary.plannedMs,
+    plannedWorkMs: summary.plannedWorkMs,
+    plannedStandbyMs: summary.plannedStandbyMs,
     workedMs: summary.workedMs,
     standbyMs: summary.standbyMs,
-    overlappingPlannedMs: 0,
+    overlappingPlannedWorkMs: 0,
     overlappingWorkedMs: 0,
   };
 }
@@ -29,23 +31,24 @@ export function summarizePerson(
   personId: string,
   engagementIds: readonly string[],
   spans: readonly TimeSpan[],
+  plannedStandby: readonly Interval[],
   query: Interval,
   issues: WorkIssue[] | undefined,
 ): PersonWorkSummary {
-  let plannedMs = 0,
+  let plannedWorkMs = 0,
     workedMs = 0,
     standbyMs = 0;
-  let overlappingPlannedMs = 0,
+  let overlappingPlannedWorkMs = 0,
     overlappingWorkedMs = 0;
   for (const slice of sweepActiveTime(spans, [])) {
     const interval = overlap(slice, query);
     if (!interval) continue;
     const duration = interval.endMs - interval.startMs;
-    if (slice.expected.size) plannedMs += duration;
+    if (slice.expected.size) plannedWorkMs += duration;
     if (slice.work.size) workedMs += duration;
     if (slice.standby.size) standbyMs += duration;
     if (spansMultipleEngagements(slice.expected)) {
-      overlappingPlannedMs += duration;
+      overlappingPlannedWorkMs += duration;
       issues?.push({
         code: 'cross-engagement-plan-overlap',
         severity: 'warning',
@@ -71,10 +74,11 @@ export function summarizePerson(
   return {
     personId,
     engagementIds,
-    plannedMs,
+    plannedWorkMs,
+    plannedStandbyMs: plannedStandby.length ? sumDurationMs(unionIntervals(plannedStandby)) : 0,
     workedMs,
     standbyMs,
-    overlappingPlannedMs,
+    overlappingPlannedWorkMs,
     overlappingWorkedMs,
   };
 }

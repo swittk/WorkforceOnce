@@ -38,7 +38,7 @@ represent locations, departments, activities or pay rates.
 | Planned shift                                                         | assignments.create / createMany                   |
 | Make planned work effective                                           | assignments.publish / publishMany                 |
 | Actual times are known                                                | attendance.record / recordMany                    |
-| Human verifies the whole published plan was worked exactly as written | attendance.confirm / confirmMany                  |
+| Human verifies the whole published plan was worked exactly as written | attendance.confirmAssignment / confirmAssignments |
 | External attendance record                                            | attendance.import with stable source              |
 | Raw clock events                                                      | events.recordMany then attendance.reconcileEvents |
 | Correct an existing actual record                                     | attendance.correct with revision and reason       |
@@ -90,13 +90,28 @@ policy thresholds ending in Minutes use minutes.
   and input. After an ambiguous or interrupted response, retry that exact
   command, not a new identity.
 - Check expectedRevision when revising, publishing or cancelling.
-  Confirm uses expectedAssignmentRevision. Configuration revise replaces
+  confirmAssignment/confirmAssignments use expectedAssignmentRevision. Configuration revise replaces
   the complete value; attendance.correct is a partial patch.
-- A date-based leave period credits only its expected active intervals, not
-  24 hours per day. Requested leave does not affect quantities. Missing
-  attendance is not an absence.
-- Work and standby remain separate. Physical work is unioned rather than
-  double-counted. Paid breaks stay breaks. Dimensional subtotals can overlap.
+- Leave is authorized time off; absence is recorded nonattendance. Supply
+  paid explicitly for both. Date-based exceptions resolve only their
+  expected active intervals, not 24 hours per day. Requested leave does
+  not affect quantities. Missing attendance is not an absence.
+- Use plannedWorkMs/workedMs for active work, plannedStandbyMs/standbyMs
+  for on-call availability, plannedDutyCount/attendedDutyCount for duty
+  counts. Worked duty counts exclude standby-only observations. Shared
+  duty IDs deduplicate mixed work/standby segments.
+- Paid breaks remain breaks. Credit is included by default, including with
+  no policy; set creditPaidBreaks false only for an explicit alternative
+  credit total. paidBreakMs differs from creditedBreakMs if credit is
+  excluded or already allocated to paid leave/absence. Disputed breaks
+  are reported separately. WorkEntry.paid null does not mean unpaid.
+- creditedMs is workedMs + creditedBreakMs + paidLeaveMs + paidAbsenceMs.
+  Do not equate it to legal payable time or multiply it by one rate blindly.
+  Built-in daily and weekly overtime classify active work only. Rates,
+  partial-pay percentages and other time-valuation rules remain host-owned.
+- weeklyTargetMinutes is optional contractual target metadata, not a
+  daily/weekly threshold or schedule mode. Published plans always establish
+  expected active work. Do not manufacture absence from a weekly target.
 - No resolved policy means unclassified worked time, not assumed regular or
   statutory overtime. The host configures policy and rates.
 - Roster dates identify authored duty occurrences; they are not always the
@@ -113,11 +128,11 @@ const result = await workforce.query({
   startMs: reportStartMs,
   endMs: reportEndMs,
   include: ['assignments', 'attendance', 'summaries', 'issues'],
-  raw: { locationIds: [locationId], assignmentStates: ['published'] },
+  rawFilters: { locationIds: [locationId], assignmentStates: ['published'] },
 });
 ```
 
-Raw selectors narrow displayed facts only, not the accounting context.
+rawFilters narrows displayed facts only, not the accounting context.
 Never prefilter work by activity or branch and reset daily/weekly thresholds.
 Use summarizePeople for elapsed work across engagements; contractual
 summaries and dimensional totals are not additive across overlaps.

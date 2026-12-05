@@ -499,7 +499,6 @@ export async function runWorkforceStoreConformance(
         engagementId,
         effectiveFrom: DATE,
         timeZone: 'UTC',
-        expectation: { kind: 'assignments' },
       });
       await oneWinner(
         [
@@ -678,6 +677,7 @@ export async function runWorkforceStoreConformance(
           commandId: 'policy',
           id: 'policy',
           dailyThresholdMinutes: 180,
+          creditPaidBreaks: false,
         });
         const arrangement = await w.arrangements.create({
           commandId: 'arrangement',
@@ -686,6 +686,7 @@ export async function runWorkforceStoreConformance(
           effectiveFrom: DATE,
           calendarId: calendar.id,
           policyId: policy.id,
+          weeklyTargetMinutes: 2400,
         });
         const pattern = await w.patterns.create({
           commandId: 'pattern',
@@ -704,7 +705,7 @@ export async function runWorkforceStoreConformance(
         });
         expect(materialized.assignments.length === 1, 'Expected one recurring assignment.');
         const assignment = materialized.assignments[0]!;
-        const actual = await w.attendance.confirm({
+        const actual = await w.attendance.confirmAssignment({
           commandId: 'confirm',
           assignmentId: assignment.id,
           expectedAssignmentRevision: assignment.revision,
@@ -727,11 +728,47 @@ export async function runWorkforceStoreConformance(
           startMs: START + 2 * HOUR,
           endMs: START + 6 * HOUR,
         });
-        await w.attendance.confirm({
+        await w.attendance.confirmAssignment({
           commandId: 'second-confirm',
           assignmentId: second.id,
           expectedAssignmentRevision: second.revision,
         });
+        const standby = await w.assignments.create({
+          commandId: 'standby-plan',
+          id: 'standby-plan',
+          personId: PERSON,
+          engagementId: arrangement.engagementId,
+          kind: 'standby',
+          startMs: START + 4 * HOUR,
+          endMs: START + 6 * HOUR,
+        });
+        await w.attendance.confirmAssignment({
+          commandId: 'standby-confirm',
+          assignmentId: standby.id,
+          expectedAssignmentRevision: standby.revision,
+        });
+        const absence = await w.exceptions.record({
+          commandId: 'paid-absence',
+          id: 'paid-absence',
+          personId: PERSON,
+          engagementId: arrangement.engagementId,
+          type: 'absence',
+          paid: true,
+          period: { kind: 'interval', startMs: START + 6 * HOUR, endMs: START + 7 * HOUR },
+        });
+        equal(await w.exceptions.get(absence.id), absence, 'Explicit paid absence round trip.');
+        equal(
+          (
+            await w.time.summarize({
+              personIds: [PERSON],
+              engagementIds: [arrangement.engagementId],
+              startMs: START + 6 * HOUR,
+              endMs: START + 7 * HOUR,
+            })
+          )[0]?.paidAbsenceMs,
+          HOUR,
+          'Paid absence quantity.',
+        );
         const query = { personIds: [PERSON], startMs: START, endMs: START + 6 * HOUR };
         const review = await w.reviews.approve({ commandId: 'approve', id: 'review', query });
         expect(review.snapshot.summaries.length === 2, 'Expected two engagement summaries.');
@@ -739,6 +776,19 @@ export async function runWorkforceStoreConformance(
           equal(summary.workedMs, 4 * HOUR, 'Reviewed engagement quantity.');
           equal(summary.dailyOvertimeMs, HOUR, 'Reviewed engagement overtime.');
         }
+        const first = review.snapshot.summaries.find(
+          (value) => value.engagementId === arrangement.engagementId,
+        )!;
+        equal(first.weeklyTargetMinutes, 2400, 'Weekly target is a scalar persisted value.');
+        equal(first.plannedStandbyMs, 2 * HOUR, 'Planned standby quantity.');
+        equal(first.standbyMs, 2 * HOUR, 'Observed standby quantity.');
+        equal(first.attendedDutyCount, 2, 'Standby is included in attended duty count.');
+        equal(first.workedDutyCount, 1, 'Standby remains outside active worked duty count.');
+        equal(
+          review.snapshot.personSummaries[0]?.plannedStandbyMs,
+          2 * HOUR,
+          'Person planned standby union.',
+        );
         equal(review.snapshot.personSummaries[0]?.workedMs, 6 * HOUR, 'Reviewed person union.');
         equal(
           review.snapshot.personSummaries[0]?.overlappingWorkedMs,

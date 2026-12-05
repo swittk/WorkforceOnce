@@ -1,6 +1,6 @@
 import type { BreakInterval, Interval, WorkIssue } from './model.js';
 import { WorkforceError } from './errors.js';
-import { assertInterval, unionIntervals } from './intervals.js';
+import { assertInterval, unionIntervals, sumDurationMs } from './intervals.js';
 import { exceptionRange, recordAttributedTo } from './accounting-context.js';
 import type { FactGroup } from './accounting-context.js';
 import type { AccountingDates } from './accounting-dates.js';
@@ -10,6 +10,7 @@ import type { MutableSummary } from './accounting-output.js';
 
 export interface PreparedGroup {
   readonly streams: TimeStreams;
+  readonly plannedStandby: readonly Interval[];
   readonly issues: readonly WorkIssue[];
   readonly actual: readonly Interval[];
   readonly exceptionCoverage: readonly Interval[];
@@ -74,30 +75,35 @@ function appendActivePieces(
   return originalStart;
 }
 
-/** Identity and activity sets are separate by namespace. The common
- * unlabelled duty needs only one Set insertion, without compound keys.
- */
+/** Count logical identities once, separately retaining which involved
+ * active work. Standby-only observations still count as attended duties. */
 class DutyCounts {
-  private readonly identities: (Set<string> | undefined)[] = [];
-  private readonly activities: (Map<string, Set<string>> | undefined)[] = [];
-  constructor(private readonly totals: Record<string, number>) {}
-  add(kind: number, id: string, activityId: string | undefined): void {
-    (this.identities[kind] ??= new Set()).add(id);
+  private readonly identities: (Map<string, boolean> | undefined)[] = [];
+  private readonly activities: (Map<string, Map<string, boolean>> | undefined)[] = [];
+  count = 0;
+  activeCount = 0;
+  constructor(
+    private readonly totals: Record<string, number>,
+    private readonly activeTotals?: Record<string, number>,
+  ) {}
+  add(kind: number, id: string, activityId: string | undefined, active = false): void {
+    const ids = (this.identities[kind] ??= new Map());
+    const previous = ids.get(id);
+    if (previous === undefined) this.count++;
+    if (active && previous !== true) this.activeCount++;
+    if (previous === undefined || (active && !previous)) ids.set(id, active);
     if (activityId === undefined) return;
     const byActivity = (this.activities[kind] ??= new Map());
     let duties = byActivity.get(activityId);
     if (!duties) {
-      duties = new Set();
+      duties = new Map();
       byActivity.set(activityId, duties);
     }
-    const before = duties.size;
-    duties.add(id);
-    if (duties.size !== before) this.totals[activityId] = (this.totals[activityId] ?? 0) + 1;
-  }
-  get count(): number {
-    let count = 0;
-    for (const ids of this.identities) if (ids) count += ids.size;
-    return count;
+    const prior = duties.get(id);
+    if (prior === undefined) this.totals[activityId] = (this.totals[activityId] ?? 0) + 1;
+    if (active && prior !== true && this.activeTotals)
+      this.activeTotals[activityId] = (this.activeTotals[activityId] ?? 0) + 1;
+    if (prior === undefined || (active && !prior)) duties.set(id, active);
   }
 }
 /** Convert facts into interval contributions once, retaining each contributing source. */
@@ -110,6 +116,7 @@ export function prepareGroup(
   includeIssues: boolean,
 ): PreparedGroup {
   const streams = createTimeStreams();
+  const plannedStandby: TimeSpan[] = [];
   const issues: WorkIssue[] = [];
   const expectedByAssignment = new Map<
     string,
@@ -126,7 +133,10 @@ export function prepareGroup(
   const exceptionCoverage: Interval[] = [];
   const reconciled = includeIssues ? new Set<string>() : undefined;
   const plannedDuties = new DutyCounts(summary.plannedDutiesByActivity);
-  const workedDuties = new DutyCounts(summary.workedDutiesByActivity);
+  const attendedDuties = new DutyCounts(
+    summary.attendedDutiesByActivity,
+    summary.workedDutiesByActivity,
+  );
   const issue = (
     code: string,
     message: string,
@@ -156,7 +166,12 @@ export function prepareGroup(
     }
     assertInterval(assignment);
     const breaks = orderedBreaks(assignment.breaks, assignment);
-    if (assignment.kind !== 'active') continue;
+    if (assignment.kind === 'standby') {
+      // No overtime or unexplained-work calculation uses standby plans.
+      // Keep their own physical union without an extra hot-path sweep.
+      appendActivePieces(assignment, breaks, 'standby', assignment, query, plannedStandby);
+      continue;
+    }
     const pieces: Interval[] | undefined = includeIssues ? [] : undefined;
     const originalStartMs = appendActivePieces(
       assignment,
@@ -172,34 +187,23 @@ export function prepareGroup(
   }
 
   summary.plannedDutyCount = plannedDuties.count;
+  if (plannedStandby.length)
+    summary.plannedStandbyMs = sumDurationMs(unionIntervals(plannedStandby));
   for (const record of group.records) {
     if (reconciled) for (const eventId of record.evidence.eventIds ?? []) reconciled.add(eventId);
-    // Duty attribution follows the authored roster day, independently of the
-    // physical calculation window. Preserve the closed positive work test.
-    if (
+    // Voided evidence retains ownership but never contributes attendance.
+    if (record.state === 'voided') continue;
+    const inContext =
+      record.startMs < context.endMs && (record.endMs === null || record.endMs > context.startMs);
+    // Roster attribution may select an entire overnight duty even when
+    // its physical interval lies outside the requested calculation window.
+    const attributed =
       record.state === 'current' &&
-      record.kind === 'active' &&
       record.endMs !== null &&
       !record.pendingBreak &&
-      recordAttributedTo(record, query, dates)
-    ) {
-      let worked = record.endMs - record.startMs;
-      for (const pause of record.breaks) worked -= pause.endMs - pause.startMs;
-      if (worked > 0)
-        workedDuties.add(
-          record.dutyId !== undefined ? 1 : record.assignmentId !== undefined ? 0 : 2,
-          record.dutyId ?? record.assignmentId ?? record.id,
-          record.activityId,
-        );
-    }
-    // Deliberate discard or correction retains ownership of immutable evidence.
-    if (
-      record.state === 'voided' ||
-      record.startMs >= context.endMs ||
-      (record.endMs !== null && record.endMs <= context.startMs)
-    )
-      continue;
-    if (includeIssues)
+      recordAttributedTo(record, query, dates);
+    if (!inContext && !attributed) continue;
+    if (includeIssues && inContext)
       for (const problem of record.issues ?? []) {
         const interval = problem.interval ? overlap(problem.interval, context) : undefined;
         if (problem.interval && !interval) continue;
@@ -224,7 +228,7 @@ export function prepareGroup(
     assertInterval(physical);
     const breaks = orderedBreaks(record.breaks, physical);
     const kind = record.kind === 'active' ? 'work' : 'standby';
-    appendActivePieces(
+    const originalStart = appendActivePieces(
       physical,
       breaks,
       kind,
@@ -234,6 +238,13 @@ export function prepareGroup(
       undefined,
       includeIssues && kind === 'work' ? actual : undefined,
     );
+    if (attributed && originalStart !== Infinity)
+      attendedDuties.add(
+        record.dutyId !== undefined ? 1 : record.assignmentId !== undefined ? 0 : 2,
+        record.dutyId ?? record.assignmentId ?? record.id,
+        record.activityId,
+        record.kind === 'active',
+      );
     for (const pause of record.breaks) {
       const startMs = Math.max(pause.startMs, context.startMs),
         endMs = Math.min(pause.endMs, context.endMs);
@@ -242,7 +253,8 @@ export function prepareGroup(
     }
   }
 
-  summary.workedDutyCount = workedDuties.count;
+  summary.attendedDutyCount = attendedDuties.count;
+  summary.workedDutyCount = attendedDuties.activeCount;
   const expectedUnion = fullExpected ? unionIntervals(fullExpected) : [];
   for (const exception of group.exceptions) {
     const range = exceptionRange(exception, dates);
@@ -283,6 +295,7 @@ export function prepareGroup(
     }
   return {
     streams,
+    plannedStandby,
     issues,
     expectedByAssignment,
     actual: actual.length ? unionIntervals(actual) : [],

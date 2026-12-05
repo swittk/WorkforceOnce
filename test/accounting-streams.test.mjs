@@ -123,7 +123,7 @@ test('direct break-gap emission preserves union, paid-break conflicts and thresh
         }),
       ],
     },
-    { dailyThresholdMinutes: 240, weeklyThresholdMinutes: 180, paidBreaks: 'include' },
+    { dailyThresholdMinutes: 240, weeklyThresholdMinutes: 180, creditPaidBreaks: true },
   );
   const period = query(start, end);
   const plan = prepareAccountingContext({
@@ -150,10 +150,12 @@ test('direct break-gap emission preserves union, paid-break conflicts and thresh
     inputs: [],
   });
   const s = full.summaries[0];
-  assert.equal(s.plannedMs, 6 * HOUR);
+  assert.equal(s.plannedWorkMs, 6 * HOUR);
   assert.equal(s.workedMs, 6 * HOUR);
   assert.equal(s.breakMs, 4 * HOUR);
-  assert.equal(s.paidBreakMs, 2 * HOUR);
+  assert.equal(s.paidBreakMs, HOUR);
+  assert.equal(s.disputedBreakMs, HOUR);
+  assert.equal(s.creditedBreakMs, HOUR);
   assert.equal(s.creditedMs, 7 * HOUR);
   assert.equal(s.regularMs, 3 * HOUR);
   assert.equal(s.weeklyOvertimeMs, HOUR);

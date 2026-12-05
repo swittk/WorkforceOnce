@@ -90,6 +90,8 @@ export function validateEntity<K extends Table>(table: K, entity: Tables[K]): vo
     }
     case 'policies': {
       const row = value as Tables['policies'];
+      if (typeof row.creditPaidBreaks !== 'boolean')
+        throw new WorkforceError('INVALID_POLICY', 'creditPaidBreaks must be a boolean.');
       if (!Number.isInteger(row.weekStartsOn) || row.weekStartsOn < 0 || row.weekStartsOn > 6)
         throw new WorkforceError('INVALID_POLICY', 'Week start must be 0 through 6.');
       if (row.dailyThresholdMinutes !== undefined)
@@ -132,7 +134,7 @@ export function validateEntity<K extends Table>(table: K, entity: Tables[K]): vo
             'Effective date range must have positive duration.',
           );
       }
-      if (row.expectation.kind === 'weekly') minutes(row.expectation.minutes, 'Weekly expectation');
+      if (row.weeklyTargetMinutes !== undefined) minutes(row.weeklyTargetMinutes, 'Weekly target');
       break;
     }
     case 'patterns': {
@@ -189,11 +191,8 @@ export function validateEntity<K extends Table>(table: K, entity: Tables[K]): vo
         if (row.period.endDate <= row.period.startDate)
           throw new WorkforceError('INVALID_DATE', 'Exception date range must be nonempty.');
       }
-      if (row.type === 'absence' && row.paid)
-        throw new WorkforceError(
-          'INVALID_RECORD',
-          'Paid time off is leave, not an absence record.',
-        );
+      if (typeof row.paid !== 'boolean')
+        throw new WorkforceError('INVALID_RECORD', 'Choose whether the leave or absence is paid.');
       break;
     }
   }

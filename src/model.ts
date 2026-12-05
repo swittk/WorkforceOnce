@@ -78,15 +78,15 @@ export interface WorkTimePolicy extends Entity {
   readonly weeklyThresholdMinutes?: number;
   /** Counting-week start: Sunday=0 through Saturday=6. */
   readonly weekStartsOn: number;
-  /** Whether observed paid breaks receive time credit. They remain breaks, not worked time. */
-  readonly paidBreaks: 'include' | 'exclude';
+  /** Include undisputed paid breaks in credited time; defaults true on creation. Does not affect overtime. */
+  readonly creditPaidBreaks: boolean;
   /** Advisory lateness tolerance; does not round or change actual elapsed time. */
   readonly latenessToleranceMinutes: number;
   /** Clock-window attribution labels applied during calculation. */
   readonly windows: readonly TimeWindow[];
 }
 /**
- * Effective relationship between one person/engagement and their calendar, policy and expectation.
+ * Effective relationship between one person/engagement and their calendar, policy and optional weekly target.
  * Not an assignment or a job title.
  */
 export interface WorkArrangement extends Entity {
@@ -103,11 +103,8 @@ export interface WorkArrangement extends Entity {
   readonly timeZone: string;
   readonly calendarId?: string;
   readonly policyId?: string;
-  /** Expected work source: published assignments, weekly target only, or no expectation. */
-  readonly expectation:
-    | { readonly kind: 'assignments' }
-    | { readonly kind: 'weekly'; readonly minutes: number }
-    | { readonly kind: 'none' };
+  /** Optional contractual weekly target, in minutes. Published plans remain expected regardless. */
+  readonly weeklyTargetMinutes?: number;
 }
 /**
  * Concrete planned work. Only published active portions establish expected work; actual attendance
@@ -125,7 +122,7 @@ export interface WorkAssignment extends Entity, Interval {
   readonly breaks: readonly BreakInterval[];
   /** Caller-defined attribution labels; not automatic overtime classes. */
   readonly classificationCodes: readonly string[];
-  /** Draft is tentative; published is expected work; cancelled retains history but is not expected. */
+  /** Draft is tentative; published contributes to planned quantities; cancelled retains history but is not planned. */
   readonly state: 'draft' | 'published' | 'cancelled';
   readonly source?: SourceRef;
   readonly patternId?: string;
@@ -204,8 +201,10 @@ export interface WorkRecord extends Entity {
 export interface WorkException extends Entity {
   readonly personId: string;
   readonly engagementId: string;
+  /** Leave is authorized time off; absence records nonattendance. Neither implies paid status. */
   readonly type: 'leave' | 'absence';
   readonly code: string;
+  /** Explicit recorded paid status, independent of leave/absence type. */
   readonly paid: boolean;
   readonly period:
     | ({ readonly kind: 'interval' } & Interval)
@@ -249,7 +248,8 @@ export interface WorkEntry extends Interval {
   readonly creditedMs: number;
   readonly dayKind: DayKind | null;
   readonly localDate: LocalDate;
-  readonly paid: boolean;
+  /** Declared break/exception paid status; null for active work, standby or disputed break treatment. */
+  readonly paid: boolean | null;
   readonly codes: readonly string[];
   readonly activityIds: readonly string[];
   readonly locationIds: readonly string[];
@@ -265,15 +265,17 @@ export interface WorkSummary {
   readonly personId: string;
   readonly engagementId: string;
   /** Published active planned time after planned breaks, unioned within the engagement. */
-  readonly plannedMs: number;
+  readonly plannedWorkMs: number;
+  /** Published standby after planned breaks, independently unioned. */
+  readonly plannedStandbyMs: number;
   /** Closed current active attendance after actual breaks, unioned within the engagement. */
   readonly workedMs: number;
   /**
-   * Policy-counted quantity, including eligible paid breaks/exceptions; not necessarily elapsed
-   * work or money.
+   * Active work plus credited paid breaks and approved paid leave/absence, without
+   * double credit for overlaps. Not a wage, overtime basis or payroll entitlement.
    */
   readonly creditedMs: number;
-  /** Worked time classified below configured daily and weekly thresholds. */
+  /** Active worked time classified within configured daily and weekly thresholds. */
   readonly regularMs: number;
   /** Worked time without a resolved policy; never assume it is regular or overtime. */
   readonly unclassifiedMs: number;
@@ -283,8 +285,12 @@ export interface WorkSummary {
   readonly weeklyOvertimeMs: number;
   /** Observed break time, excluding simultaneous active work. */
   readonly breakMs: number;
-  /** Observed break time marked paid; policy determines whether it receives credit. */
+  /** Observed break time with unambiguous paid status. */
   readonly paidBreakMs: number;
+  /** Paid breaks included in creditedMs, excluding time already credited as paid leave/absence. */
+  readonly creditedBreakMs: number;
+  /** Overlapping paid/unpaid break evidence needing reconciliation. */
+  readonly disputedBreakMs: number;
   /** Observed standby, measured independently of active work. */
   readonly standbyMs: number;
   /** Approved paid leave quantity after resolving its period and conflicting work. */
@@ -293,20 +299,25 @@ export interface WorkSummary {
   readonly unpaidLeaveMs: number;
   /** Explicit approved absence quantity, not inferred from missing attendance. */
   readonly absenceMs: number;
+  /** Paid subset of approved absence time. */
+  readonly paidAbsenceMs: number;
   /** Actual active work outside published active planned time. */
   readonly outsidePlanMs: number;
   /** Expected active time with neither reconciled active attendance nor approved exception. */
   readonly unexplainedMs: number;
   /** Number of published planned segments attributed to the requested roster dates. */
   readonly assignmentCount: number;
-  /** Distinct planned/observed duty occurrences, attributed to their roster dates. */
+  /** Distinct published logical duties (active work or standby), attributed to roster dates. */
   readonly plannedDutyCount: number;
   /** Distinct logical duties with positive closed actual active work, attributed to their roster dates. */
   readonly workedDutyCount: number;
+  /** Distinct logical duties with positive closed active or standby attendance; not proof of full completion. */
+  readonly attendedDutyCount: number;
   readonly plannedDutiesByActivity: Readonly<Record<string, number>>;
   readonly workedDutiesByActivity: Readonly<Record<string, number>>;
+  readonly attendedDutiesByActivity: Readonly<Record<string, number>>;
   /** Configured weekly target when consistent; not a threshold or a prorated amount. */
-  readonly expectedWeeklyMinutes?: number;
+  readonly weeklyTargetMinutes?: number;
   /** Worked-time classification by known calendar day kind. */
   readonly byDayKind: Readonly<Record<DayKind, number>>;
   /** Worked-time attribution by label. Multiple labels may describe the same interval. */
@@ -321,13 +332,15 @@ export interface PersonWorkSummary {
   readonly personId: string;
   readonly engagementIds: readonly string[];
   /** Union of published active work, excluding planned breaks. */
-  readonly plannedMs: number;
+  readonly plannedWorkMs: number;
+  /** Union of published standby, excluding planned breaks. */
+  readonly plannedStandbyMs: number;
   /** Union of closed, current active work, excluding actual breaks. */
   readonly workedMs: number;
   /** Union of observed standby, measured independently of active work. */
   readonly standbyMs: number;
   /** Time with active plans in at least two distinct selected engagements. */
-  readonly overlappingPlannedMs: number;
+  readonly overlappingPlannedWorkMs: number;
   /** Time with actual active work in at least two distinct selected engagements. */
   readonly overlappingWorkedMs: number;
 }

@@ -18,16 +18,16 @@ indexed reads.
 
 ## Resources
 
-| Resource                                      | Operations                                                                                                       |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| activities, calendars, policies, arrangements | create, createMany, revise, get, find, history                                                                   |
-| patterns                                      | create, createMany, revise, preview, materialize, get, find, history                                             |
-| assignments                                   | create, createMany, createFromActivity, publish, publishMany, reschedule, copy, swap, cancel, get, find, history |
-| events                                        | record, recordMany, get, find, history                                                                           |
-| attendance                                    | record, recordMany, import, confirm, confirmMany, correct, void, reconcileEvents, get, find, history             |
-| exceptions                                    | record, approve, reject, cancel, get, find, history                                                              |
-| time                                          | calculate, summarize, summarizePeople, entries                                                                   |
-| reviews                                       | approve, approveMany, reopen, status, get, find, history                                                         |
+| Resource                                      | Operations                                                                                                            |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| activities, calendars, policies, arrangements | create, createMany, revise, get, find, history                                                                        |
+| patterns                                      | create, createMany, revise, preview, materialize, get, find, history                                                  |
+| assignments                                   | create, createMany, createFromActivity, publish, publishMany, reschedule, copy, swap, cancel, get, find, history      |
+| events                                        | record, recordMany, get, find, history                                                                                |
+| attendance                                    | record, recordMany, import, confirmAssignment, confirmAssignments, correct, void, reconcileEvents, get, find, history |
+| exceptions                                    | record, approve, reject, cancel, get, find, history                                                                   |
+| time                                          | calculate, summarize, summarizePeople, entries                                                                        |
+| reviews                                       | approve, approveMany, reopen, status, get, find, history                                                              |
 
 Definitions and policies use explicit full values on revision. Creation defaults
 are normalized to the canonical persisted shape. Policy and calendar references
@@ -61,12 +61,12 @@ Policy clock windows can add labels to physical time. They do not set a wage,
 legal entitlement or payroll category. Regular, daily-overtime and
 weekly-overtime are separate calculated time classes.
 
-Each effective arrangement can reference a calendar and policy and has one
-expectation mode:
-
-- assignments: published active assignments establish expected work.
-- weekly: report a target without inventing daily absences.
-- none: no planned expectation.
+Each effective arrangement can reference a calendar and policy, and
+optionally specify weeklyTargetMinutes. This is the contractual weekly
+target, not an overtime threshold or a schedule-generation rule. Published
+active assignments always establish expected work, whether or not a weekly
+target exists. An unscheduled flexible worker can have a weekly target
+without fabricated daily absences.
 
 Effective date ranges are half-open. Arrangements for the same person and
 engagement cannot overlap. Different engagements calculate separately.
@@ -147,7 +147,7 @@ hoc work, or assignmentId to infer the linked person, engagement, activity,
 location, roster date, time zone, classification codes and duty identity. The
 library pins the assignment revision; an explicitly supplied revision must match.
 Actual breaks are never inferred from a plan when recording observed work.
-Confirm explicitly copies a published assignment and its exact revision. An assignment has one confirmation; correct
+attendance.confirmAssignment explicitly creates actual attendance by copying a published assignment and its exact revision. An assignment has one confirmation; correct
 that record deliberately when actual attendance differs.
 
 events.record ingests an immutable event with an external source identity.
@@ -161,17 +161,20 @@ Correct accepts a partial value patch with a revision and reason, preserving
 unspecified fields and original evidence references. Explicit null detaches
 optional assignment/activity/location/duty links or clears a pending break.
 A newly attached assignment is validated and pinned. A preserved historical
-assignment link does not repin when the plan changes. confirmMany accepts
+assignment link does not repin when the plan changes. confirmAssignments accepts
 assignmentId and expectedAssignmentRevision for each selected plan; the record
 id can be omitted for a deterministic confirmation identity. Automated event reconciliation cannot overwrite
 a deliberately corrected or voided record.
 
-Leave defaults to requested; an authorized host may explicitly record an
-already approved exception. Approval makes leave eligible for accounting.
-Absence defaults to approved. Exception code defaults to its type, paid defaults
-false; date-based periods can infer their zone. Approved leave can be cancelled with a reason.
-Date-based leave resolves against scheduled active work, not a 24-hour credit.
-This API does not track balances, accrual or carryover.
+Leave represents authorized time off and defaults to requested; an
+authorized host may explicitly record an already approved exception.
+Absence records nonattendance and defaults to approved. Both require an
+explicit paid boolean, independent of type; a reason code defaults to
+the type. Date-based periods can infer their zone. Approval makes leave
+eligible for accounting; approved exceptions can be cancelled with a reason.
+Date-based exceptions resolve against scheduled active work, not a 24-hour
+credit. Use an explicit interval when there is no applicable planned work.
+This API does not track balances, accrual, carryover or salary percentages.
 
 ## Calculation and review
 
@@ -194,10 +197,46 @@ The facade reads complete applicable local days/weeks, then reports the requeste
 interval. Standalone calculateWork accepts an explicit complete fact set and
 context; use requiredContext with arrangements and policies to find the accounting fetch window, fetch overlapping exceptions, then supply those exceptions to requiredContext to include the full planned-work evidence for date-based exceptions. Fetch assignments over the expanded window, but attendance only over the accounting window. An incomplete declared context is rejected. A wider supplied envelope does not alter the per-engagement calculation.
 
-Worked time excludes every break; paid-break credit is policy-controlled.
+### Interpret quantities before applying compensation
+
+Worked time is active elapsed time after every explicitly recorded break.
 Overlapping active records count once physically, while activity/code/location
-attribution can overlap. Standby stays separate. Daily overtime is removed
-before the weekly threshold classifies remaining work.
+attribution can overlap. Planned standby and observed standby are separate
+unions and may overlap active work. Missing active attendance is unresolved;
+a standby plan alone does not create an active-work absence.
+
+| Field                        | Meaning                                                          |
+| ---------------------------- | ---------------------------------------------------------------- |
+| plannedWorkMs / workedMs     | Published active plan / closed actual active time, net of breaks |
+| plannedStandbyMs / standbyMs | Published / observed standby time, independently unioned         |
+| breakMs                      | Observed breaks when no simultaneous active work exists          |
+| paidBreakMs                  | Agreed paid subset of breakMs, regardless of credit policy       |
+| disputedBreakMs              | Break time with conflicting paid and unpaid evidence             |
+| creditedBreakMs              | Paid break time actually included in creditedMs                  |
+| paidLeaveMs / unpaidLeaveMs  | Resolved, approved leave quantities                              |
+| absenceMs / paidAbsenceMs    | Approved recorded absence and its paid subset                    |
+| creditedMs                   | workedMs + creditedBreakMs + paidLeaveMs + paidAbsenceMs         |
+
+Credit never counts the same instant twice in one engagement. Actual active
+work takes precedence over an overlapping exception, retaining a blocking
+issue. An unambiguous approved paid exception takes credit precedence over a
+simultaneous paid break; the break remains observable. Disputed break treatment
+gets no break credit and produces a blocking issue. The unpaid break quantity
+is breakMs minus paidBreakMs minus disputedBreakMs.
+
+creditPaidBreaks is a boolean policy option (default true, including when no
+policy is configured). Set false only when the host deliberately wants paid
+breaks excluded from the credit total. This never changes break paid status
+or overtime. All daily/weekly thresholds classify active work only: daily
+overtime is removed before the weekly threshold classifies remaining work.
+Do not interpret these as universal legal overtime rules. More elaborate
+valuation of paid rest, leave or on-call time belongs to the host's chosen
+accounting/compensation rules.
+
+A WorkEntry has paid true/false for explicit break or exception treatment,
+null for active work, standby or disputed break evidence. null does not
+mean unpaid. Use kind, quantityMs, creditedMs and issue/source references;
+never treat paid as a wage calculation. Partial-pay rates are host-owned.
 
 Missing optional arrangements, policies and calendars are advisories. Work can
 be recorded, calculated and reviewed without them. Work without a resolved
@@ -240,9 +279,10 @@ const people = await workforce.time.summarizePeople({
 });
 ```
 
-PersonWorkSummary includes engagementIds, plannedMs, workedMs, standbyMs,
-overlappingPlannedMs and overlappingWorkedMs. The first three are elapsed
-physical unions, not sums of contractual quantities. Overlap durations count
+PersonWorkSummary includes engagementIds, plannedWorkMs, plannedStandbyMs,
+workedMs, standbyMs, overlappingPlannedWorkMs and overlappingWorkedMs. The four
+duration quantities are separate elapsed physical unions, not sums of
+contractual quantities. Overlap durations count
 time shared by at least two selected engagements once. Standby is measured
 separately and may overlap active work. Use engagement summaries for policy,
 overtime, credited and leave quantities. Do not sum engagement workedMs as
@@ -275,24 +315,32 @@ const result = await workforce.query({
   startMs,
   endMs,
   include: ['assignments', 'attendance', 'summaries', 'personSummaries', 'issues'],
-  raw: { locationIds: [locationId], assignmentStates: ['published'] },
+  rawFilters: { locationIds: [locationId], assignmentStates: ['published'] },
 });
 ```
 
-Raw selectors narrow displayed facts only; classification always uses complete
+rawFilters narrows displayed facts only; classification always uses complete
 selected engagements. Never reset weekly thresholds by prefiltering locations.
 Accounting entries retain activity/location attribution; dimensional work totals
 can overlap. Include entries when detailed attribution is needed. summarize,
 summarizePeople and composed queries without entries aggregate through the same quantity
 calculation without constructing detailed entry objects. The quantity-only time.summarize and time.summarizePeople methods also omit unused input references and discrepancy construction. Use calculate or a composed query when diagnostics or review evidence is required.
 
-assignmentCount counts physical planned segments. plannedDutyCount and
-workedDutyCount count distinct logical occurrences, with corresponding activity
-breakdowns. Worked counts require positive closed active work, not confirmation
-of every planned segment. Roster-attributed counts belong to the authored local
-day (not each physical segment or calendar slice); a raw record with no roster
-date uses its physical start. Do not add roster-day counts across overlapping
-sub-day reports or use them as proof of payroll entitlement.
+assignmentCount counts published physical planned segments. plannedDutyCount
+counts distinct planned logical occurrences. attendedDutyCount counts distinct
+duties with positive closed active or standby observations; workedDutyCount
+is the subset with positive active work. Their activity breakdowns can
+overlap, so do not sum those breakdowns as duty totals. Use planned and
+attended counts when comparing scheduled versus observed duties. Neither
+observed count proves that every planned segment was completed.
+
+Roster-attributed counts belong to the authored local day, not each physical
+segment or calendar slice; a raw record without a roster date uses its
+physical start. Do not add roster-day counts across overlapping sub-day
+reports or use them as proof of payroll entitlement.
+
+weeklyTargetMinutes is reported when the applicable arrangements have a
+consistent target. It is a weekly target, not a total prorated to the query.
 
 The host authorizes callers and supplies immutable typed plain data. See
 [STORAGE.md](STORAGE.md) for both persistence guarantees and recovery requirements.

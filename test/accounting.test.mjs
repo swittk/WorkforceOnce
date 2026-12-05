@@ -33,7 +33,7 @@ function facts(extra = {}, policy = {}, arrangement = {}) {
       {
         ...entity('policy'),
         weekStartsOn: 1,
-        paidBreaks: 'exclude',
+        creditPaidBreaks: false,
         latenessToleranceMinutes: 0,
         windows: [],
         ...policy,
@@ -48,7 +48,7 @@ function facts(extra = {}, policy = {}, arrangement = {}) {
         timeZone: 'UTC',
         calendarId: 'calendar',
         policyId: 'policy',
-        expectation: { kind: 'none' },
+
         ...arrangement,
       },
     ],

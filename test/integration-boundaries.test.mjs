@@ -46,7 +46,7 @@ async function fixture() {
     id: 'policy-a',
     dailyThresholdMinutes: 480,
     weekStartsOn: 1,
-    paidBreaks: 'exclude',
+    creditPaidBreaks: false,
     latenessToleranceMinutes: 0,
     windows: [],
   });
@@ -58,7 +58,6 @@ async function fixture() {
     timeZone: 'UTC',
     calendarId: 'calendar-a',
     policyId: 'policy-a',
-    expectation: { kind: 'none' },
   });
   return { workforce, command };
 }
@@ -105,13 +104,13 @@ test('assignment counts use roster dates even when all physical work is on a lat
   });
   const rosterDay = await workforce.time.calculate(queryFor('2026-11-02'));
   assert.equal(summary(rosterDay).assignmentCount, 1);
-  assert.equal(summary(rosterDay).plannedMs, 0);
+  assert.equal(summary(rosterDay).plannedWorkMs, 0);
   assert.ok(
     rosterDay.inputs.some((ref) => ref.table === 'assignments' && ref.id === assignment.id),
   );
   const physicalDay = await workforce.time.calculate(queryFor('2026-11-03'));
   assert.equal(summary(physicalDay).assignmentCount, 0);
-  assert.equal(summary(physicalDay).plannedMs, 4 * HOUR);
+  assert.equal(summary(physicalDay).plannedWorkMs, 4 * HOUR);
 });
 
 test('overnight reconciliation loads both raw events and keeps ownership after voiding', async () => {

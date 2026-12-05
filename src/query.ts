@@ -30,7 +30,7 @@ export type QueryInclude =
 export interface WorkforceQuery extends WorkQuery {
   readonly include?: readonly QueryInclude[];
   /** Raw view selectors only; accounting always sees complete selected engagements. */
-  readonly raw?: {
+  readonly rawFilters?: {
     readonly activityIds?: readonly string[];
     readonly locationIds?: readonly string[];
     readonly assignmentStates?: readonly WorkAssignment['state'][];
@@ -88,23 +88,26 @@ export function queryResource(runner: Runner): QueryResource {
       engagementIds: query.engagementIds,
       overlap: { startMs: query.startMs, endMs: query.endMs },
     };
-    const dimensions = { activityIds: input.raw?.activityIds, locationIds: input.raw?.locationIds };
+    const dimensions = {
+      activityIds: input.rawFilters?.activityIds,
+      locationIds: input.rawFilters?.locationIds,
+    };
     const assignmentQuery = {
       table: 'assignments',
       ...common,
       ...dimensions,
-      states: input.raw?.assignmentStates,
+      states: input.rawFilters?.assignmentStates,
     } as const;
     const recordQuery = {
       table: 'records',
       ...common,
       ...dimensions,
-      states: input.raw?.attendanceStates,
+      states: input.rawFilters?.attendanceStates,
     } as const;
     const exceptionQuery = {
       table: 'exceptions',
       ...common,
-      states: input.raw?.exceptionStates,
+      states: input.rawFilters?.exceptionStates,
     } as const;
     const output: { -readonly [K in keyof WorkforceQueryResult]: WorkforceQueryResult[K] } = {};
     if (

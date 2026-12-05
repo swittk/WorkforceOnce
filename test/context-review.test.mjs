@@ -40,7 +40,7 @@ async function fixture() {
   const commonPolicy = {
     dailyThresholdMinutes: 480,
     weekStartsOn: 1,
-    paidBreaks: 'exclude',
+    creditPaidBreaks: false,
     latenessToleranceMinutes: 0,
     windows: [],
   };
@@ -59,7 +59,6 @@ async function fixture() {
     ...owner,
     timeZone: 'UTC',
     calendarId: calendar.id,
-    expectation: { kind: 'none' },
   };
   const predecessor = await workforce.arrangements.create({
     ...command('predecessor'),

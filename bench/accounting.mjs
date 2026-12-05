@@ -36,7 +36,7 @@ function workload(people, days, zone) {
         dailyThresholdMinutes: 480,
         weeklyThresholdMinutes: 2400,
         weekStartsOn: 1,
-        paidBreaks: 'exclude',
+        creditPaidBreaks: false,
         latenessToleranceMinutes: 0,
         windows: [],
       },
@@ -61,7 +61,6 @@ function workload(people, days, zone) {
       timeZone: zone,
       calendarId: 'calendar',
       policyId: 'policy',
-      expectation: { kind: 'assignments' },
     });
     for (let day = 0; day < days; day++) {
       const dayStart = firstDay + day * DAY;
@@ -112,7 +111,8 @@ function verify(result, people, days) {
   assert.equal(result.issues.length, 0);
   const weeks = days / 7;
   const expectedPerson = {
-    plannedMs: days * 9 * HOUR,
+    plannedWorkMs: days * 9 * HOUR,
+    plannedStandbyMs: 0,
     workedMs: days * 9 * HOUR,
     creditedMs: days * 9 * HOUR,
     regularMs: weeks * 40 * HOUR,
@@ -120,6 +120,9 @@ function verify(result, people, days) {
     weeklyOvertimeMs: weeks * 16 * HOUR,
     breakMs: days * HOUR,
     paidBreakMs: 0,
+    creditedBreakMs: 0,
+    disputedBreakMs: 0,
+    paidAbsenceMs: 0,
     unexplainedMs: 0,
     outsidePlanMs: 0,
   };
@@ -130,6 +133,8 @@ function verify(result, people, days) {
       totals[key] += summary[key];
     }
     assert.equal(summary.assignmentCount, days);
+    assert.equal(summary.attendedDutyCount, days);
+    assert.equal(summary.workedDutyCount, days);
     assert.equal(
       summary.workedMs,
       summary.regularMs + summary.dailyOvertimeMs + summary.weeklyOvertimeMs,
@@ -140,9 +145,10 @@ function verify(result, people, days) {
   for (const person of result.personSummaries) {
     assert.equal(person.engagementIds.length, 1);
     assert.equal(person.workedMs, expectedPerson.workedMs);
-    assert.equal(person.plannedMs, expectedPerson.plannedMs);
+    assert.equal(person.plannedWorkMs, expectedPerson.plannedWorkMs);
+    assert.equal(person.plannedStandbyMs, 0);
     assert.equal(person.overlappingWorkedMs, 0);
-    assert.equal(person.overlappingPlannedMs, 0);
+    assert.equal(person.overlappingPlannedWorkMs, 0);
     assert.equal(person.standbyMs, 0);
   }
   return {
@@ -151,7 +157,7 @@ function verify(result, people, days) {
       workedEqualsRegularPlusOvertime:
         totals.workedMs === totals.regularMs + totals.dailyOvertimeMs + totals.weeklyOvertimeMs,
       workedEqualsExpectedPhysicalTime: totals.workedMs === people * days * 9 * HOUR,
-      plannedEqualsWorked: totals.plannedMs === totals.workedMs,
+      plannedEqualsWorked: totals.plannedWorkMs === totals.workedMs,
       creditedEqualsWorked: totals.creditedMs === totals.workedMs,
       unpaidBreaksExcluded: totals.breakMs === people * days * HOUR && totals.paidBreakMs === 0,
     },

@@ -37,7 +37,7 @@ function facts({ records, start = '2026-12-06T22:00Z', end = '2026-12-07T06:00Z'
         ...entity('policy'),
         dailyThresholdMinutes: 480,
         weekStartsOn: 1,
-        paidBreaks: 'exclude',
+        creditPaidBreaks: false,
         latenessToleranceMinutes: 30,
         windows: [],
       },
@@ -50,7 +50,6 @@ function facts({ records, start = '2026-12-06T22:00Z', end = '2026-12-07T06:00Z'
         timeZone: 'UTC',
         calendarId: 'calendar',
         policyId: 'policy',
-        expectation: { kind: 'assignments' },
       },
     ],
     assignments: [

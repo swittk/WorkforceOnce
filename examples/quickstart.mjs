@@ -30,7 +30,7 @@ const published = await workforce.assignments.publish({
 });
 
 // 2. Confirm only after someone verifies the planned shift actually happened.
-const actual = await workforce.attendance.confirm({
+const actual = await workforce.attendance.confirmAssignment({
   commandId: 'confirm-001',
   assignmentId: published.id,
   expectedAssignmentRevision: published.revision,

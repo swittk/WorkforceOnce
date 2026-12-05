@@ -81,10 +81,11 @@ test('same person across engagements: physical union and overlap duration, indep
     {
       personId: 'person-a',
       engagementIds: ['engagement-a', 'engagement-b'],
-      plannedMs: 6 * HOUR,
+      plannedWorkMs: 6 * HOUR,
+      plannedStandbyMs: 0,
       workedMs: 6 * HOUR,
       standbyMs: 0,
-      overlappingPlannedMs: 2 * HOUR,
+      overlappingPlannedWorkMs: 2 * HOUR,
       overlappingWorkedMs: 2 * HOUR,
     },
   ]);
@@ -128,10 +129,10 @@ test('cross-engagement union excludes breaks, drafts, voided and incomplete atte
   });
   const result = calculate(input);
   const physical = result.personSummaries[0];
-  assert.equal(physical.plannedMs, 5 * HOUR);
+  assert.equal(physical.plannedWorkMs, 5 * HOUR);
   assert.equal(physical.workedMs, 5 * HOUR);
   assert.equal(physical.standbyMs, 5 * HOUR);
-  assert.equal(physical.overlappingPlannedMs, HOUR);
+  assert.equal(physical.overlappingPlannedWorkMs, HOUR);
   assert.equal(physical.overlappingWorkedMs, HOUR);
   assert.ok(
     overlapsOf(result).every(
@@ -196,10 +197,11 @@ test('selected engagement filter and different people preserve scope; empty quer
     {
       personId: 'person-a',
       engagementIds: ['engagement-b'],
-      plannedMs: 0,
+      plannedWorkMs: 0,
+      plannedStandbyMs: 0,
       workedMs: 4 * HOUR,
       standbyMs: 0,
-      overlappingPlannedMs: 0,
+      overlappingPlannedWorkMs: 0,
       overlappingWorkedMs: 0,
     },
   ]);
@@ -227,7 +229,7 @@ test('store and pure paths have identical person quantities, including summary-o
   const composed = await w.query({
     ...selected,
     include: ['assignments', 'personSummaries', 'issues'],
-    raw: { locationIds: ['branch-a'] },
+    rawFilters: { locationIds: ['branch-a'] },
   });
   assert.equal(composed.assignments.length, 1);
   assert.deepEqual(composed.personSummaries, direct.personSummaries);

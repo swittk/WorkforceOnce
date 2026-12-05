@@ -146,8 +146,8 @@ export type ConfigTable = 'activities' | 'calendars' | 'policies' | 'arrangement
 type ConfigDefaults = {
   activities: 'kind' | 'classificationCodes';
   calendars: 'overrides';
-  policies: 'weekStartsOn' | 'paidBreaks' | 'latenessToleranceMinutes' | 'windows';
-  arrangements: 'engagementId' | 'timeZone' | 'expectation';
+  policies: 'weekStartsOn' | 'creditPaidBreaks' | 'latenessToleranceMinutes' | 'windows';
+  arrangements: 'engagementId' | 'timeZone';
   patterns: never;
 };
 type OptionalFields<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
@@ -180,7 +180,7 @@ function configValue<K extends ConfigTable>(
       return {
         ...row,
         weekStartsOn: row.weekStartsOn ?? 1,
-        paidBreaks: row.paidBreaks ?? 'exclude',
+        creditPaidBreaks: row.creditPaidBreaks ?? true,
         latenessToleranceMinutes: row.latenessToleranceMinutes ?? 0,
         windows: row.windows ?? [],
       } as unknown as CreateInput<Tables[K]>;
@@ -191,7 +191,6 @@ function configValue<K extends ConfigTable>(
         ...row,
         engagementId: row.engagementId ?? defaults.defaultEngagementId ?? 'default',
         timeZone: row.timeZone ?? defaults.defaultTimeZone ?? 'UTC',
-        expectation: row.expectation ?? { kind: 'assignments' },
       } as unknown as CreateInput<Tables[K]>;
     }
     default:

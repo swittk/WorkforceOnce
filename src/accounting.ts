@@ -125,7 +125,7 @@ function calculateGroup(
   context: Interval,
   calendars: CalendarIndex,
   includeEntries = true,
-  physicalSpans?: TimeSpan[],
+  physicalSpans?: { active: TimeSpan[]; plannedStandby: Interval[] },
   includeIssues = true,
 ): {
   readonly entries: WorkEntry[];
@@ -140,28 +140,29 @@ function calculateGroup(
       prepared.streams.work,
       prepared.streams.standby,
     ])
-      for (const span of spans) if (overlaps(span, query)) physicalSpans.push(span);
+      for (const span of spans) if (overlaps(span, query)) physicalSpans.active.push(span);
+    for (const span of prepared.plannedStandby) physicalSpans.plannedStandby.push(span);
   }
   const calendar = calendars.build(group, context);
   const entries: WorkEntry[] = [];
   const issues: WorkIssue[] = includeIssues ? [...prepared.issues, ...group.policyIssues] : [];
   const days = new Float64Array(calendar.dayCount);
   const weeks = new Float64Array(calendar.weekCount);
-  let expectedWeeklyMinutes: number | undefined;
-  let consistentWeeklyExpectation = true;
+  let weeklyTargetMinutes: number | undefined;
+  let consistentWeeklyTarget = true;
   for (const value of group.arrangements) {
     if (!overlaps(arrangementRange(value, calendars.dates), query)) continue;
     if (
-      value.expectation.kind !== 'weekly' ||
-      (expectedWeeklyMinutes !== undefined && expectedWeeklyMinutes !== value.expectation.minutes)
+      value.weeklyTargetMinutes === undefined ||
+      (weeklyTargetMinutes !== undefined && weeklyTargetMinutes !== value.weeklyTargetMinutes)
     ) {
-      consistentWeeklyExpectation = false;
+      consistentWeeklyTarget = false;
       break;
     }
-    expectedWeeklyMinutes = value.expectation.minutes;
+    weeklyTargetMinutes = value.weeklyTargetMinutes;
   }
-  if (consistentWeeklyExpectation && expectedWeeklyMinutes !== undefined)
-    summary.expectedWeeklyMinutes = expectedWeeklyMinutes;
+  if (consistentWeeklyTarget && weeklyTargetMinutes !== undefined)
+    summary.weeklyTargetMinutes = weeklyTargetMinutes;
   const issue = (
     code: string,
     message: string,
@@ -186,7 +187,7 @@ function calculateGroup(
     spans: ActiveSpans,
     kind: WorkEntry['kind'],
     timeClass: WorkEntry['timeClass'],
-    paid: boolean,
+    paid: boolean | null,
     credited: boolean,
     attribution?: EntryAttribution,
   ): void => {
@@ -259,7 +260,7 @@ function calculateGroup(
       }
     }
     if (duration > 0) {
-      if (slice.expected.size) summary.plannedMs += duration;
+      if (slice.expected.size) summary.plannedWorkMs += duration;
       if (slice.work.size && !slice.expected.size) summary.outsidePlanMs += duration;
       if (slice.expected.size && !slice.work.size && !slice.exceptions.size)
         summary.unexplainedMs += duration;
@@ -313,7 +314,7 @@ function calculateGroup(
                 attribution,
                 'work',
                 metadata.policy ? 'regular' : 'unclassified',
-                true,
+                null,
                 true,
               ),
             );
@@ -326,7 +327,7 @@ function calculateGroup(
                 attribution,
                 'work',
                 'weekly-overtime',
-                true,
+                null,
                 true,
               ),
             );
@@ -339,7 +340,7 @@ function calculateGroup(
                 attribution,
                 'work',
                 'daily-overtime',
-                true,
+                null,
                 true,
               ),
             );
@@ -348,36 +349,8 @@ function calculateGroup(
     }
 
     if (slice.standby.size)
-      emit(slice.startMs, slice.endMs, metadata, slice.standby, 'standby', null, false, false);
-    // Simultaneous active evidence takes precedence over break evidence.
-    if (slice.breaks.size && !slice.work.size) {
-      let paid = Boolean(slice.breaks.first!.paid);
-      let unpaid = !paid;
-      if (slice.breaks.size > 1)
-        for (const span of slice.breaks) {
-          if (span.paid) paid = true;
-          else unpaid = true;
-          if (paid && unpaid) break;
-        }
-      const conflict = paid && unpaid;
-      if (includeIssues && conflict)
-        issue(
-          'break-treatment-conflict',
-          'Overlapping break evidence disagrees about paid treatment.',
-          slice.breaks,
-          slice,
-        );
-      emit(
-        slice.startMs,
-        slice.endMs,
-        metadata,
-        slice.breaks,
-        'break',
-        null,
-        paid,
-        paid && !conflict && metadata.policy?.paidBreaks === 'include',
-      );
-    }
+      emit(slice.startMs, slice.endMs, metadata, slice.standby, 'standby', null, null, false);
+    let creditedException = false;
     if (slice.exceptions.size) {
       const exception = slice.exceptions.first!.source as WorkException;
       let conflictingTreatment = false;
@@ -408,6 +381,7 @@ function calculateGroup(
           slice,
         );
       if (!slice.work.size && !conflictingTreatment) {
+        creditedException = exception.paid;
         emit(
           slice.startMs,
           slice.endMs,
@@ -419,6 +393,35 @@ function calculateGroup(
           exception.paid,
         );
       }
+    }
+    // Simultaneous active evidence takes precedence over break evidence.
+    if (slice.breaks.size && !slice.work.size) {
+      let paid = Boolean(slice.breaks.first!.paid);
+      let unpaid = !paid;
+      if (slice.breaks.size > 1)
+        for (const span of slice.breaks) {
+          if (span.paid) paid = true;
+          else unpaid = true;
+          if (paid && unpaid) break;
+        }
+      const conflict = paid && unpaid;
+      if (includeIssues && conflict)
+        issue(
+          'break-treatment-conflict',
+          'Overlapping break evidence disagrees about paid treatment.',
+          slice.breaks,
+          slice,
+        );
+      emit(
+        slice.startMs,
+        slice.endMs,
+        metadata,
+        slice.breaks,
+        'break',
+        null,
+        conflict ? null : paid,
+        paid && !conflict && !creditedException && (metadata.policy?.creditPaidBreaks ?? true),
+      );
     }
   }
   if (includeIssues)
@@ -482,7 +485,8 @@ export function calculatePreparedWork(
     const personId = groups[first]!.personId;
     let end = first + 1;
     while (end < groups.length && groups[end]!.personId === personId) end++;
-    const physicalSpans: TimeSpan[] | undefined = end - first > 1 ? [] : undefined;
+    const physicalSpans =
+      end - first > 1 ? { active: [] as TimeSpan[], plannedStandby: [] as Interval[] } : undefined;
     const engagementIds: string[] | undefined = physicalSpans ? [] : undefined;
     for (let i = first; i < end; i++) {
       const group = groups[i]!;
@@ -506,7 +510,8 @@ export function calculatePreparedWork(
         summarizePerson(
           personId,
           engagementIds!,
-          physicalSpans,
+          physicalSpans.active,
+          physicalSpans.plannedStandby,
           query,
           quantitiesOnly ? undefined : issues,
         ),

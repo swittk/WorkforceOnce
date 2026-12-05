@@ -30,7 +30,7 @@ Files above are under src/. Read the resource JSDoc and
 
 ## Trace a mutation
 
-Example: attendance.confirm.
+Example: attendance.confirmAssignment.
 
 1. attendance.ts enters the shared runner. session.ts binds the actor and
    checks command replay before creating a command-local Session.

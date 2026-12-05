@@ -7,11 +7,10 @@ import { resolveSubject } from './subject.js';
 /** Explicit leave or absence, either an exact interval or an exclusive local-date range. */
 export type ExceptionInput = Omit<
   CreateInput<WorkException>,
-  'state' | 'engagementId' | 'period' | 'paid' | 'code'
+  'state' | 'engagementId' | 'period' | 'code'
 > & {
   readonly engagementId?: string;
   readonly code?: string;
-  readonly paid?: boolean;
   readonly state?: 'requested' | 'approved';
   readonly period:
     | Extract<WorkException['period'], { kind: 'interval' }>
@@ -55,7 +54,7 @@ export function exceptionResource(runner: Runner) {
     /**
      * Record leave or absence as an exact interval or local-date range. Leave defaults to
      * requested; absence defaults to approved. Date-based quantities use expected work, not 24-hour
-     * days.
+     * days. Supply paid explicitly; a leave request is not implicitly unpaid.
      */
     record(input: CommandContext & ExceptionInput) {
       const { commandId, actorId, ...value } = input;
@@ -78,7 +77,6 @@ export function exceptionResource(runner: Runner) {
           engagementId: owner.engagementId,
           period: period.kind === 'dates' ? { ...period, timeZone: owner.timeZone } : period,
           code: value.code ?? value.type,
-          paid: value.paid ?? false,
           state: value.state ?? (value.type === 'leave' ? 'requested' : 'approved'),
         });
       });

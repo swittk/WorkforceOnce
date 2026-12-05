@@ -70,7 +70,7 @@ const published = await workforce.assignments.publish({
 });
 
 // 2. Confirm only after someone verifies the planned shift actually happened.
-const actual = await workforce.attendance.confirm({
+const actual = await workforce.attendance.confirmAssignment({
   commandId: 'confirm-001',
   assignmentId: published.id,
   expectedAssignmentRevision: published.revision,
@@ -128,13 +128,14 @@ are partial patches. Corrections require a reason.
   administration. It can provide default shift segments and labels.
 - **Calendar:** which local dates are working days, rest days or holidays.
 - **Policy:** how working time is classified, including daily/weekly overtime,
-  whether marked-paid breaks receive credit, and clock-window labels.
+  and clock-window labels. Paid breaks receive time credit by default; an
+  exceptional policy can exclude them from that specific total.
 - **Engagement:** an independent working relationship with its own accounting
   policy. One person usually needs only the default engagement, even when
   working multiple shifts, departments or branches. Use multiple engagements
   only when their working relationships really need independent accounting.
 - **Arrangement:** the effective date range connecting a person/engagement to
-  its calendar, policy and expected-work mode.
+  its calendar, policy and optional weekly target.
 - **Pattern:** a recurring rule that can create assignments. It does not create
   expected work until occurrences are materialized as published assignments.
 - **Duty:** one logical occurrence, which may contain multiple physical
@@ -149,18 +150,53 @@ are partial patches. Corrections require a reason.
 - Published active assignments establish expected work. Missing attendance is
   unexplained, never automatically marked absent or confirmed as worked.
 - Actual overlapping work counts once per engagement. Worked time excludes
-  breaks; eligible paid breaks can receive credit separately. Standby is a
-  separate quantity. Daily overtime is removed before weekly overtime.
+  breaks. Mark a break paid or unpaid explicitly; a paid break normally
+  contributes to credited time, not worked time. Standby is a separate
+  planned/observed quantity. Daily overtime is removed before weekly overtime.
 - `time.summarize` returns one result per person/engagement. For a person's
   elapsed time across engagements, use `time.summarizePeople`. Activity, code
   and location subtotals may overlap. Do not add them as elapsed hours.
-- `workedMs` means actual active time; `creditedMs` is policy-counted time,
-  not a wage. `unclassifiedMs` is worked time without a resolved policy.
+- `workedMs` means actual active time; `creditedMs` adds credited paid
+  breaks and approved paid leave/absence without crediting an instant twice.
+  It is not a wage. `unclassifiedMs` is worked time without a resolved policy.
+- A weekly target describes contracted hours; it never creates assignments,
+  absences or overtime on its own. Choose daily/weekly thresholds separately.
+- For duty-count comparisons use `plannedDutyCount` and `attendedDutyCount`.
+  The latter includes observed standby. `workedDutyCount` counts duties with
+  positive active work only; neither observed count certifies full completion.
 - Review snapshots retain exact input revisions. Relevant corrections make
   reviews stale, rather than rewriting the saved result. Blocking issues need
   resolution or a reasoned acknowledgement of that exact calculation.
 - A host using the reviewed result for compensation must check its approved
   state, freshness, unresolved issues, acknowledgements and applicable rates.
+
+## Read the time totals
+
+For an observed 08:00–17:00 shift with a one-hour break:
+
+| Break                         | workedMs | paidBreakMs | creditedBreakMs | creditedMs |
+| ----------------------------- | -------: | ----------: | --------------: | ---------: |
+| Unpaid                        |      8 h |         0 h |             0 h |        8 h |
+| Paid (default treatment)      |      8 h |         1 h |             1 h |        9 h |
+| Paid; creditPaidBreaks: false |      8 h |         1 h |             0 h |        8 h |
+
+Values are shown in hours here; the API returns milliseconds. The optional
+policy override changes only the credit total, never the recorded paid status
+or overtime basis. The default works even before a policy is configured.
+Daily/weekly overtime classifies active work only. This library is not a
+jurisdiction-specific time or payroll compliance engine.
+
+A leave or absence record requires an explicit paid choice. Paid status and
+the reason code are independent; partial salary rates belong to compensation.
+A leave request must be approved before affecting totals. If approved paid
+leave/absence overlaps a paid break, the exception receives the credit once.
+
+For on-call scheduling, `plannedWorkMs` and `plannedStandbyMs` show distinct
+planned physical quantities; `workedMs` and `standbyMs` show observations.
+Standby may overlap actual work, so do not add them as elapsed person time.
+Use the active versus standby classification appropriate to the workflow,
+not the pay rate. See [API.md](API.md#calculation-and-review) for detailed
+quantity definitions.
 
 ## Integration and storage
 

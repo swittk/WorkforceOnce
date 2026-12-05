@@ -13,6 +13,8 @@ Run npm run check to type-check, build and execute the test corpus. It includes:
   daylight-saving gaps/folds and non-hour transitions.
 - Scoped storage selectors, pagination, record revision conflicts, interrupted
   writes and exact resumption, atomic rollback, idempotency receipts, provenance uniqueness and immutable history.
+- Explicit paid-break defaults/opt-out, disputed evidence, nonduplicated credit, paid absence,
+  weekly target independence and planned/attended standby quantities.
 - Person-level physical unions, cross-engagement overlap advisories, independent
   accounting policies, and summary/detail parity.
 - Complete facade workflows, approval staleness after corrections and late

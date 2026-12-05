@@ -121,7 +121,7 @@ test('quantity-only results agree with complete accounting for conflicting evide
         },
       ],
     },
-    { dailyThresholdMinutes: 360, weeklyThresholdMinutes: 240, paidBreaks: 'include' },
+    { dailyThresholdMinutes: 360, weeklyThresholdMinutes: 240, creditPaidBreaks: true },
   );
   input.arrangements.push({
     ...input.arrangements[0],

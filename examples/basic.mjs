@@ -20,7 +20,6 @@ await workforce.policies.create({
   dailyThresholdMinutes: 480,
   weeklyThresholdMinutes: 2400,
   weekStartsOn: 1,
-  paidBreaks: 'exclude',
   latenessToleranceMinutes: 5,
   windows: [],
 });
@@ -31,7 +30,6 @@ await workforce.arrangements.create({
   effectiveFrom: '2026-01-01',
   calendarId: 'calendar',
   policyId: 'policy',
-  expectation: { kind: 'assignments' },
 });
 const at = (minute) =>
   resolveLocalDateTime({
@@ -48,7 +46,7 @@ await workforce.assignments.create({
   endMs: at(1020),
   breaks: [{ startMs: at(720), endMs: at(780), paid: false }],
 });
-await workforce.attendance.confirm({
+await workforce.attendance.confirmAssignment({
   ...command(),
   assignmentId: 'assignment',
   expectedAssignmentRevision: 1,

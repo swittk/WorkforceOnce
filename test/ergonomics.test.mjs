@@ -240,7 +240,7 @@ test('reusable activity timing and classifications are inherited; segmented work
   const values = [];
   for (const assignment of plan)
     values.push({ assignmentId: assignment.id, expectedAssignmentRevision: assignment.revision });
-  const actual = await w.attendance.confirmMany({ commandId: 'confirm', values });
+  const actual = await w.attendance.confirmAssignments({ commandId: 'confirm', values });
   assert.equal(actual[0].dutyId, actual[1].dutyId);
   const result = await w.time.calculate(period());
   const summary = result.summaries[0];
@@ -307,7 +307,7 @@ test('actual duty attribution survives a physical day outside its roster date', 
     startMs: utc(1, 2),
     endMs: utc(1, 6),
   });
-  await w.attendance.confirm({
+  await w.attendance.confirmAssignment({
     commandId: 'confirm',
     assignmentId: plan.id,
     expectedAssignmentRevision: 1,
@@ -360,11 +360,14 @@ test('bulk create, publish and confirm use bounded reads and reject stale batch 
   for (const plan of published)
     confirmations.push({ assignmentId: plan.id, expectedAssignmentRevision: plan.revision });
   reads = 0;
-  const records = await w.attendance.confirmMany({ commandId: 'confirm', values: confirmations });
+  const records = await w.attendance.confirmAssignments({
+    commandId: 'confirm',
+    values: confirmations,
+  });
   assert.equal(records.length, 200);
   assert.ok(reads <= 4, 'confirmation reads ' + reads);
   assert.deepEqual(
-    await w.attendance.confirmMany({ commandId: 'confirm-again', values: confirmations }),
+    await w.attendance.confirmAssignments({ commandId: 'confirm-again', values: confirmations }),
     records,
   );
 });
@@ -492,7 +495,7 @@ test('combined query raw location selectors do not reset weekly overtime history
   const values = [];
   for (const plan of plans)
     values.push({ assignmentId: plan.id, expectedAssignmentRevision: plan.revision });
-  await w.attendance.confirmMany({ commandId: 'confirm', values });
+  await w.attendance.confirmAssignments({ commandId: 'confirm', values });
   const raw = {
     locationIds: ['two'],
     assignmentStates: ['published'],
